@@ -1,0 +1,30 @@
+# Wails binary
+kids-theater
+kids-theater.exe
+
+# Node/Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# OS specific files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# IDEs
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Temporary files
+.tmp/
+*.log

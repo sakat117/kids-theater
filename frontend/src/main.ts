@@ -1,0 +1,970 @@
+import { type Video } from './db';
+import {
+  isAirtableEnabled,
+  syncWithAirtable,
+  pushLocalTagsToAirtable
+} from './airtable';
+import {
+  migrateAndSeedDb,
+  getVideos,
+  getTagCategories,
+  extractVideoId,
+  addVideo,
+  deleteVideo,
+  updateVideo
+} from './videoService';
+
+// State
+let videos: Video[] = [];
+let allUniqueTags: string[] = [];
+let activeTagFilters: string[] = [];
+let activeCategoryFilter: string = 'すべて';
+let searchKeyword: string = '';
+let editingVideoId: string | null = null;
+
+// Hierarchical tag category mappings
+const tagToCategoryMap = new Map<string, string>(); // tag -> category
+const categoryToTagsMap = new Map<string, string[]>(); // category -> tags
+let allCategories: string[] = []; // List of all active categories
+
+// Edit state
+let editingVideoForModal: Video | null = null;
+
+let appTitle: string = localStorage.getItem('yt_safe_title') || 'キッズシアター';
+let currentPin: string = localStorage.getItem('yt_safe_pin') || '0000';
+
+// Element DOM Selections
+const appTitleEl = document.getElementById('app-title');
+const titleInput = document.getElementById('title-input') as HTMLInputElement | null;
+const videoGrid = document.getElementById('video-grid');
+const playerOverlay = document.getElementById('player-overlay');
+const playerIframe = document.getElementById('player-iframe') as HTMLIFrameElement | null;
+const pinModal = document.getElementById('pin-modal');
+const settingsModal = document.getElementById('settings-modal');
+const pinInput = document.getElementById('pin-input') as HTMLInputElement | null;
+const pinError = document.getElementById('pin-error');
+const newPinInput = document.getElementById('new-pin-input') as HTMLInputElement | null;
+const videoUrlInput = document.getElementById('video-url-input') as HTMLInputElement | null;
+const videoTitleInput = document.getElementById('video-title-input') as HTMLInputElement | null;
+const videoTagsInput = document.getElementById('video-tags-input') as HTMLInputElement | null;
+const settingsVideoList = document.getElementById('settings-video-list');
+const categoryFilterListEl = document.getElementById('category-filter-list');
+const tagFilterDropdownEl = document.getElementById('tag-filter-dropdown');
+const tagFilterListEl = document.getElementById('tag-filter-list');
+const tagClearBtn = document.getElementById('tag-clear-btn') as HTMLButtonElement | null;
+const searchInput = document.getElementById('search-input') as HTMLInputElement | null;
+const searchClearBtn = document.getElementById('search-clear-btn') as HTMLButtonElement | null;
+
+// Edit Video Modal DOM Selections
+const editVideoModal = document.getElementById('edit-video-modal');
+const editVideoTitleInput = document.getElementById('edit-video-title-input') as HTMLInputElement | null;
+const editVideoTagsInput = document.getElementById('edit-video-tags-input') as HTMLInputElement | null;
+const saveVideoEditBtn = document.getElementById('save-video-edit-btn');
+const cancelEditBtn = document.getElementById('cancel-edit-btn');
+
+// Airtable DOM Selections
+const airtableTokenInput = document.getElementById('airtable-token-input') as HTMLInputElement | null;
+const airtableBaseInput = document.getElementById('airtable-base-input') as HTMLInputElement | null;
+const airtableTableInput = document.getElementById('airtable-table-input') as HTMLInputElement | null;
+const airtableMasterBaseInput = document.getElementById('airtable-master-base-input') as HTMLInputElement | null;
+const airtableMasterTableInput = document.getElementById('airtable-master-table-input') as HTMLInputElement | null;
+const saveAirtableBtn = document.getElementById('save-airtable-btn');
+const headerSyncBtn = document.getElementById('header-sync-btn') as HTMLButtonElement | null;
+const pushTagsBtn = document.getElementById('push-tags-btn') as HTMLButtonElement | null;
+
+// Init
+if (appTitleEl) appTitleEl.textContent = appTitle;
+if (titleInput) titleInput.value = appTitle;
+
+if (airtableTokenInput) airtableTokenInput.value = localStorage.getItem('yt_airtable_token') || '';
+if (airtableBaseInput) airtableBaseInput.value = localStorage.getItem('yt_airtable_base_id') || '';
+if (airtableTableInput) airtableTableInput.value = localStorage.getItem('yt_airtable_table_name') || '';
+if (airtableMasterBaseInput) airtableMasterBaseInput.value = localStorage.getItem('yt_airtable_master_base_id') || 'appREDACTED_MASTER';
+if (airtableMasterTableInput) airtableMasterTableInput.value = localStorage.getItem('yt_airtable_master_table_name') || 'kids-theater-master';
+
+function updateHeaderSyncBtnVisibility(): void {
+  const enabled = isAirtableEnabled();
+  if (headerSyncBtn) {
+    headerSyncBtn.style.display = enabled ? 'inline-flex' : 'none';
+  }
+  if (pushTagsBtn) {
+    pushTagsBtn.style.display = enabled ? 'inline-block' : 'none';
+  }
+}
+updateHeaderSyncBtnVisibility();
+
+initDb().catch(err => console.error('Database initialization failed:', err));
+
+// Airtable Sync Trigger Helper
+async function triggerSync(): Promise<any> {
+  if (!isAirtableEnabled() || !headerSyncBtn) return;
+  headerSyncBtn.classList.add('syncing');
+  headerSyncBtn.title = '同期中...';
+  try {
+    const res = await syncWithAirtable();
+    const nowStr = new Date().toLocaleTimeString();
+    headerSyncBtn.title = `同期完了 (${nowStr})`;
+    await loadVideos();
+    return res;
+  } catch (err) {
+    console.error('Airtable sync failed:', err);
+    headerSyncBtn.title = '同期失敗';
+    throw err;
+  } finally {
+    headerSyncBtn.classList.remove('syncing');
+  }
+}
+
+// Database Initialization & Seeding
+async function initDb(): Promise<void> {
+  await migrateAndSeedDb();
+  await loadVideos();
+}
+
+// Load tag categories mapping from IndexedDB
+async function loadTagCategories(): Promise<void> {
+  try {
+    const list = await getTagCategories();
+    tagToCategoryMap.clear();
+    list.forEach(item => {
+      tagToCategoryMap.set(item.tag, item.category);
+    });
+  } catch (err) {
+    console.error('Failed to load tag categories from DB:', err);
+  }
+}
+
+// Load Videos and Tags from DB
+async function loadVideos(): Promise<void> {
+  try {
+    await loadTagCategories();
+
+    videos = await getVideos();
+    
+    // Extract unique tags
+    const tagsSet = new Set<string>();
+    videos.forEach(v => {
+      if (v.tags) {
+        v.tags.forEach(t => tagsSet.add(t));
+      }
+    });
+    allUniqueTags = Array.from(tagsSet).sort();
+
+    // Organize categories
+    categoryToTagsMap.clear();
+    const categoriesSet = new Set<string>();
+
+    allUniqueTags.forEach(tag => {
+      const category = tagToCategoryMap.get(tag) || 'その他';
+      categoriesSet.add(category);
+
+      if (!categoryToTagsMap.has(category)) {
+        categoryToTagsMap.set(category, []);
+      }
+      categoryToTagsMap.get(category)!.push(tag);
+    });
+
+    // Sort categories, making sure 'その他' comes last
+    allCategories = Array.from(categoriesSet).sort((a, b) => {
+      if (a === 'その他') return 1;
+      if (b === 'その他') return -1;
+      return a.localeCompare(b, 'ja');
+    });
+
+    renderCategoryFilters();
+    renderTagFilters();
+    renderGrid();
+    renderSettingsList();
+  } catch (err) {
+    console.error('Failed to load videos:', err);
+  }
+}
+
+// Render Category Filters
+function renderCategoryFilters(): void {
+  if (!categoryFilterListEl) return;
+  categoryFilterListEl.innerHTML = '';
+
+  // "All" category button
+  const allBtn = document.createElement('button');
+  allBtn.className = `category-btn ${activeCategoryFilter === 'すべて' ? 'active' : ''}`;
+  allBtn.textContent = 'すべて';
+  allBtn.addEventListener('click', () => {
+    activeCategoryFilter = 'すべて';
+    activeTagFilters = [];
+    updateCategoryActiveStates();
+    
+    // Close the accordion
+    if (tagFilterDropdownEl) {
+      tagFilterDropdownEl.classList.remove('open');
+    }
+    
+    renderCategoryFilters(); // Re-render categories to reset count badges
+    renderGrid();
+  });
+  categoryFilterListEl.appendChild(allBtn);
+
+  // Category buttons
+  allCategories.forEach(category => {
+    const btn = document.createElement('button');
+    btn.className = `category-btn ${activeCategoryFilter === category ? 'active' : ''}`;
+    
+    // Append selected tags count in this category as a badge
+    const subTags = categoryToTagsMap.get(category) || [];
+    const selectedCount = activeTagFilters.filter(t => subTags.includes(t)).length;
+    if (selectedCount > 0) {
+      btn.textContent = `${category} (${selectedCount})`;
+    } else {
+      btn.textContent = category;
+    }
+    
+    btn.addEventListener('click', () => {
+      if (activeCategoryFilter === category) {
+        // Toggle off if clicking the already selected category
+        activeCategoryFilter = 'すべて';
+        activeTagFilters = [];
+        if (tagFilterDropdownEl) {
+          tagFilterDropdownEl.classList.remove('open');
+        }
+      } else {
+        activeCategoryFilter = category;
+        // DO NOT reset activeTagFilters here so selections are preserved across categories!
+        
+        renderTagFilters();
+        
+        // Open the accordion
+        if (tagFilterDropdownEl) {
+          tagFilterDropdownEl.classList.add('open');
+        }
+      }
+      
+      updateCategoryActiveStates();
+      renderCategoryFilters(); // Re-render categories to update count badges
+      renderGrid();
+    });
+    categoryFilterListEl.appendChild(btn);
+  });
+}
+
+function updateCategoryActiveStates(): void {
+  if (!categoryFilterListEl) return;
+  const buttons = categoryFilterListEl.querySelectorAll('.category-btn');
+  buttons.forEach(btn => {
+    if (btn.textContent === activeCategoryFilter) {
+      btn.classList.add('active');
+    } else {
+      btn.classList.remove('active');
+    }
+  });
+}
+
+// Render Tag Filters within the selected category
+function renderTagFilters(): void {
+  if (!tagFilterListEl) return;
+  tagFilterListEl.innerHTML = '';
+
+  if (activeCategoryFilter === 'すべて') {
+    return;
+  }
+
+  const subTags = categoryToTagsMap.get(activeCategoryFilter) || [];
+
+  // Calculate filtered subTags based on active tag filters from OTHER categories
+  const otherCategoryActiveTags = activeTagFilters.filter(t => {
+    const cat = tagToCategoryMap.get(t) || 'その他';
+    return cat !== activeCategoryFilter;
+  });
+
+  let availableTags = new Set<string>();
+  if (otherCategoryActiveTags.length > 0) {
+    const selectedByGroup = new Map<string, string[]>();
+    otherCategoryActiveTags.forEach(tag => {
+      const cat = tagToCategoryMap.get(tag) || 'その他';
+      if (!selectedByGroup.has(cat)) {
+        selectedByGroup.set(cat, []);
+      }
+      selectedByGroup.get(cat)!.push(tag);
+    });
+
+    const matchingVideos = videos.filter(v => {
+      let matches = true;
+      selectedByGroup.forEach(selectedTags => {
+        const hasMatchInGroup = v.tags && v.tags.some(t => selectedTags.includes(t));
+        if (!hasMatchInGroup) {
+          matches = false;
+        }
+      });
+      return matches;
+    });
+
+    matchingVideos.forEach(v => {
+      if (v.tags) {
+        v.tags.forEach(t => availableTags.add(t));
+      }
+    });
+  }
+
+  const tagsToShow = subTags.filter(tag => {
+    if (otherCategoryActiveTags.length === 0) return true;
+    return availableTags.has(tag) || activeTagFilters.includes(tag);
+  });
+
+  const hasActiveTagInCurrentCategory = subTags.some(tag => activeTagFilters.includes(tag));
+
+  // "All within category" button
+  const allBtn = document.createElement('button');
+  allBtn.className = `tag-btn ${!hasActiveTagInCurrentCategory ? 'active' : ''}`;
+  allBtn.textContent = 'すべて';
+  allBtn.addEventListener('click', () => {
+    // Clear only active tags for the CURRENT category
+    activeTagFilters = activeTagFilters.filter(t => !subTags.includes(t));
+    updateTagActiveStates();
+    renderCategoryFilters();
+    renderGrid();
+  });
+  tagFilterListEl.appendChild(allBtn);
+
+  // Dynamic tag buttons for the current category
+  tagsToShow.forEach(tag => {
+    const btn = document.createElement('button');
+    btn.className = `tag-btn ${activeTagFilters.includes(tag) ? 'active' : ''}`;
+    btn.textContent = tag;
+    btn.addEventListener('click', () => {
+      if (activeTagFilters.includes(tag)) {
+        activeTagFilters = activeTagFilters.filter(t => t !== tag);
+      } else {
+        activeTagFilters.push(tag);
+      }
+      updateTagActiveStates();
+      renderCategoryFilters();
+      renderGrid();
+    });
+    tagFilterListEl.appendChild(btn);
+  });
+
+  updateTagClearBtnVisibility();
+}
+
+function updateTagClearBtnVisibility(): void {
+  if (tagClearBtn) {
+    if (activeTagFilters.length > 0) {
+      tagClearBtn.classList.add('visible');
+    } else {
+      tagClearBtn.classList.remove('visible');
+    }
+  }
+}
+
+function updateTagActiveStates(): void {
+  if (!tagFilterListEl) return;
+  const buttons = tagFilterListEl.querySelectorAll('.tag-btn');
+  const subTags = categoryToTagsMap.get(activeCategoryFilter) || [];
+  const hasActiveTagInCurrentCategory = subTags.some(tag => activeTagFilters.includes(tag));
+
+  buttons.forEach(btn => {
+    const text = btn.textContent || '';
+    if (text === 'すべて') {
+      if (!hasActiveTagInCurrentCategory) {
+        btn.classList.add('active');
+      } else {
+        btn.classList.remove('active');
+      }
+    } else {
+      if (activeTagFilters.includes(text)) {
+        btn.classList.add('active');
+      } else {
+        btn.classList.remove('active');
+      }
+    }
+  });
+
+  updateTagClearBtnVisibility();
+}
+
+// Render Main Grid
+function renderGrid(): void {
+  if (!videoGrid) return;
+  videoGrid.innerHTML = '';
+  
+  const filtered = videos.filter(v => {
+    let matchesTag = true;
+    if (activeTagFilters.length === 0) {
+      if (activeCategoryFilter === 'すべて') {
+        matchesTag = true;
+      } else {
+        const tagsInCurrentCategory = categoryToTagsMap.get(activeCategoryFilter) || [];
+        matchesTag = v.tags && v.tags.some(t => tagsInCurrentCategory.includes(t));
+      }
+    } else {
+      // Group selected tags by their category
+      const selectedByGroup = new Map<string, string[]>();
+      activeTagFilters.forEach(tag => {
+        const cat = tagToCategoryMap.get(tag) || 'その他';
+        if (!selectedByGroup.has(cat)) {
+          selectedByGroup.set(cat, []);
+        }
+        selectedByGroup.get(cat)!.push(tag);
+      });
+
+      // AND condition between categories, OR condition within each category group
+      selectedByGroup.forEach(selectedTags => {
+        const hasMatchInGroup = v.tags && v.tags.some(t => selectedTags.includes(t));
+        if (!hasMatchInGroup) {
+          matchesTag = false;
+        }
+      });
+    }
+    
+    const normalizedKeyword = searchKeyword.toLowerCase().trim();
+    const matchesSearch = !normalizedKeyword || 
+      v.title.toLowerCase().includes(normalizedKeyword) || 
+      (v.tags && v.tags.some(t => t.toLowerCase().includes(normalizedKeyword)));
+      
+    return matchesTag && matchesSearch;
+  });
+
+  if (filtered.length === 0) {
+    videoGrid.innerHTML = '<div class="empty-state">該当する動画が見つかりません。</div>';
+    return;
+  }
+
+  filtered.forEach((v) => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.addEventListener('click', () => openPlayer(v.id));
+    
+    const thumbUrl = `https://img.youtube.com/vi/${v.id}/mqdefault.jpg`;
+    
+    const tagBadgesHtml = v.tags && v.tags.length > 0 
+      ? `<div class="card-tags">${v.tags.map(t => `<span class="card-tag">${escapeHtml(t)}</span>`).join('')}</div>`
+      : '';
+    
+    card.innerHTML = `
+      <div class="thumbnail" style="background-image: url('${thumbUrl}')">
+        <button class="card-edit-trigger" title="編集する">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+        </button>
+        <div class="play-icon">
+          <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        </div>
+      </div>
+      <div class="card-info">
+        <h3 class="card-title">${escapeHtml(v.title)}</h3>
+        ${tagBadgesHtml}
+      </div>
+    `;
+    
+    // Bind click handler specifically to edit trigger with stopPropagation
+    const editTrigger = card.querySelector('.card-edit-trigger');
+    if (editTrigger) {
+      editTrigger.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation(); // Avoid playing the video
+        openEditVideoModal(v);
+      });
+    }
+
+    videoGrid.appendChild(card);
+  });
+}
+
+// Player Logic
+function openPlayer(videoId: string): void {
+  if (!playerOverlay || !playerIframe) return;
+  playerIframe.src = `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&autoplay=1&modestbranding=1`;
+  playerOverlay.classList.add('active');
+}
+
+function closePlayer(): void {
+  if (!playerOverlay || !playerIframe) return;
+  playerOverlay.classList.remove('active');
+  playerIframe.src = 'about:blank';
+}
+
+// Modal Logic
+function openPinModal(): void {
+  if (!pinInput || !pinError || !pinModal) return;
+  pinInput.value = '';
+  pinError.style.display = 'none';
+  pinModal.classList.add('active');
+  setTimeout(() => {
+    pinInput.focus();
+  }, 50);
+}
+
+function closeModals(): void {
+  if (pinModal) pinModal.classList.remove('active');
+  if (settingsModal) settingsModal.classList.remove('active');
+  if (editVideoModal) editVideoModal.classList.remove('active');
+}
+
+function verifyPin(): void {
+  if (!pinInput || !pinModal || !pinError) return;
+  const input = pinInput.value;
+  if (input === currentPin) {
+    pinModal.classList.remove('active');
+    openSettings();
+  } else {
+    pinError.style.display = 'block';
+  }
+}
+
+// Settings Logic
+function openSettings(): void {
+  if (!settingsModal) return;
+  settingsModal.classList.add('active');
+  renderSettingsList();
+}
+
+function saveTitle(): void {
+  if (!titleInput || !appTitleEl) return;
+  const newTitle = titleInput.value.trim();
+  if (newTitle) {
+    appTitle = newTitle;
+    localStorage.setItem('yt_safe_title', appTitle);
+    appTitleEl.textContent = appTitle;
+    alert('タイトルを保存しました。');
+  }
+}
+
+function savePin(): void {
+  if (!newPinInput) return;
+  const newPin = newPinInput.value.trim();
+  if (newPin) {
+    currentPin = newPin;
+    localStorage.setItem('yt_safe_pin', currentPin);
+    newPinInput.value = '';
+    alert('PINを変更しました。');
+  }
+}
+
+// Action Handlers using videoService
+async function handleAddVideo(): Promise<void> {
+  if (!videoUrlInput || !videoTitleInput) return;
+  const urlInput = videoUrlInput.value.trim();
+  const titleVal = videoTitleInput.value.trim();
+  
+  if (!urlInput || !titleVal) {
+    alert('URLとタイトルを入力してください。');
+    return;
+  }
+
+  const videoId = extractVideoId(urlInput);
+  if (videoId.length !== 11) {
+    alert('有効なYouTubeのURLまたはIDではありません。');
+    return;
+  }
+
+  // Parse tags
+  let tags: string[] = [];
+  if (videoTagsInput) {
+    const tagsVal = videoTagsInput.value.trim();
+    if (tagsVal) {
+      tags = tagsVal
+        .split(/[,，、]+/)
+        .map(t => t.trim())
+        .filter(t => t.length > 0);
+    }
+  }
+
+  try {
+    await addVideo(videoId, titleVal, tags);
+
+    videoUrlInput.value = '';
+    videoTitleInput.value = '';
+    if (videoTagsInput) videoTagsInput.value = '';
+
+    await loadVideos();
+  } catch (err) {
+    console.error('Failed to add video:', err);
+    alert('動画の追加に失敗しました。');
+  }
+}
+
+async function handleDeleteVideo(id: string): Promise<void> {
+  if (confirm('この動画を削除しますか？')) {
+    try {
+      await deleteVideo(id);
+      await loadVideos();
+    } catch (err) {
+      console.error('Failed to delete video:', err);
+      alert('動画の削除に失敗しました。');
+    }
+  }
+}
+
+async function saveVideoData(id: string, newTitle: string, tagsRawString: string): Promise<void> {
+  const newTags = tagsRawString
+    .split(/[,，、]+/)
+    .map(t => t.trim())
+    .filter(t => t.length > 0);
+
+  if (!newTitle.trim()) {
+    alert('タイトルを入力してください。');
+    return;
+  }
+
+  try {
+    await updateVideo(id, newTitle.trim(), newTags);
+    editingVideoId = null;
+    await loadVideos();
+  } catch (err) {
+    console.error('Failed to update video:', err);
+    alert('動画の更新に失敗しました。');
+  }
+}
+
+function renderSettingsList(): void {
+  if (!settingsVideoList) return;
+  settingsVideoList.innerHTML = '';
+  
+  videos.forEach((v) => {
+    const item = document.createElement('div');
+    item.className = 'video-item';
+    
+    if (editingVideoId === v.id) {
+      // Inline Editing Mode
+      const editForm = document.createElement('div');
+      editForm.className = 'video-item-edit-form';
+      editForm.style.display = 'flex';
+      editForm.style.flexDirection = 'column';
+      editForm.style.gap = '0.5rem';
+      editForm.style.width = '100%';
+      
+      const titleSpan = document.createElement('div');
+      titleSpan.style.fontWeight = '600';
+      titleSpan.style.fontSize = '0.9rem';
+      titleSpan.textContent = `動画の編集`;
+      editForm.appendChild(titleSpan);
+
+      // Title Input Group
+      const titleInputGroup = document.createElement('div');
+      titleInputGroup.style.display = 'flex';
+      titleInputGroup.style.flexDirection = 'column';
+      titleInputGroup.style.gap = '0.2rem';
+      
+      const titleLabel = document.createElement('label');
+      titleLabel.textContent = 'タイトル（ファイル名）';
+      titleLabel.style.fontSize = '0.75rem';
+      titleLabel.style.marginBottom = '0';
+      titleInputGroup.appendChild(titleLabel);
+      
+      const titleInputEl = document.createElement('input');
+      titleInputEl.type = 'text';
+      titleInputEl.className = 'edit-title-input';
+      titleInputEl.style.padding = '0.4rem 0.8rem';
+      titleInputEl.style.fontSize = '0.9rem';
+      titleInputEl.style.width = '100%';
+      titleInputEl.style.boxSizing = 'border-box';
+      titleInputEl.value = v.title;
+      titleInputGroup.appendChild(titleInputEl);
+      editForm.appendChild(titleInputGroup);
+
+      // Tag Input Group
+      const tagInputGroup = document.createElement('div');
+      tagInputGroup.style.display = 'flex';
+      tagInputGroup.style.flexDirection = 'column';
+      tagInputGroup.style.gap = '0.2rem';
+      
+      const tagLabel = document.createElement('label');
+      tagLabel.textContent = 'タグ（カンマ区切り）';
+      tagLabel.style.fontSize = '0.75rem';
+      tagLabel.style.marginBottom = '0';
+      tagInputGroup.appendChild(tagLabel);
+      
+      const tagInputEl = document.createElement('input');
+      tagInputEl.type = 'text';
+      tagInputEl.className = 'edit-tag-input';
+      tagInputEl.style.padding = '0.4rem 0.8rem';
+      tagInputEl.style.fontSize = '0.9rem';
+      tagInputEl.style.width = '100%';
+      tagInputEl.style.boxSizing = 'border-box';
+      tagInputEl.value = v.tags ? v.tags.join(', ') : '';
+      tagInputGroup.appendChild(tagInputEl);
+      editForm.appendChild(tagInputGroup);
+
+      // Buttons Group
+      const buttonGroup = document.createElement('div');
+      buttonGroup.style.display = 'flex';
+      buttonGroup.style.gap = '0.5rem';
+      buttonGroup.style.marginTop = '0.2rem';
+      
+      const saveBtn = document.createElement('button');
+      saveBtn.className = 'btn';
+      saveBtn.style.padding = '0.4rem 1rem';
+      saveBtn.style.fontSize = '0.8rem';
+      saveBtn.textContent = '保存';
+      saveBtn.addEventListener('click', () => saveVideoData(v.id, titleInputEl.value, tagInputEl.value));
+      buttonGroup.appendChild(saveBtn);
+      
+      const cancelBtn = document.createElement('button');
+      cancelBtn.className = 'btn';
+      cancelBtn.style.background = 'rgba(255,255,255,0.1)';
+      cancelBtn.style.padding = '0.4rem 1rem';
+      cancelBtn.style.fontSize = '0.8rem';
+      cancelBtn.textContent = 'キャンセル';
+      cancelBtn.addEventListener('click', () => {
+        editingVideoId = null;
+        renderSettingsList();
+      });
+      buttonGroup.appendChild(cancelBtn);
+      
+      editForm.appendChild(buttonGroup);
+      item.appendChild(editForm);
+    } else {
+      // Normal Display Mode
+      const detailsDiv = document.createElement('div');
+      detailsDiv.className = 'video-item-details';
+      
+      const titleDiv = document.createElement('div');
+      titleDiv.className = 'video-item-title';
+      titleDiv.textContent = v.title;
+      detailsDiv.appendChild(titleDiv);
+      
+      if (v.tags && v.tags.length > 0) {
+        const tagsContainer = document.createElement('div');
+        tagsContainer.className = 'video-item-tags';
+        v.tags.forEach(tag => {
+          const tagSpan = document.createElement('span');
+          tagSpan.className = 'video-item-tag';
+          tagSpan.textContent = tag;
+          tagsContainer.appendChild(tagSpan);
+        });
+        detailsDiv.appendChild(tagsContainer);
+      }
+      
+      const actionsDiv = document.createElement('div');
+      actionsDiv.style.display = 'flex';
+      actionsDiv.style.gap = '0.5rem';
+      
+      const editBtn = document.createElement('button');
+      editBtn.className = 'btn';
+      editBtn.style.background = 'rgba(255,255,255,0.1)';
+      editBtn.style.padding = '0.4rem 0.8rem';
+      editBtn.style.fontSize = '0.8rem';
+      editBtn.textContent = '編集';
+      editBtn.addEventListener('click', () => {
+        editingVideoId = v.id;
+        renderSettingsList();
+      });
+      
+      const deleteBtn = document.createElement('button');
+      deleteBtn.className = 'btn btn-danger';
+      deleteBtn.style.padding = '0.4rem 0.8rem';
+      deleteBtn.style.fontSize = '0.8rem';
+      deleteBtn.textContent = '削除';
+      deleteBtn.addEventListener('click', () => handleDeleteVideo(v.id));
+      
+      actionsDiv.appendChild(editBtn);
+      actionsDiv.appendChild(deleteBtn);
+      
+      item.appendChild(detailsDiv);
+      item.appendChild(actionsDiv);
+    }
+    
+    settingsVideoList.appendChild(item);
+  });
+}
+
+// Edit Video Modal Logic (From Main Grid)
+function openEditVideoModal(v: Video): void {
+  editingVideoForModal = v;
+  if (!editVideoModal || !editVideoTitleInput || !editVideoTagsInput) return;
+  
+  editVideoTitleInput.value = v.title;
+  editVideoTagsInput.value = v.tags ? v.tags.join(', ') : '';
+  
+  editVideoModal.classList.add('active');
+  setTimeout(() => {
+    editVideoTitleInput.focus();
+  }, 50);
+}
+
+async function saveVideoEdit(): Promise<void> {
+  if (!editingVideoForModal || !editVideoTitleInput || !editVideoTagsInput || !editVideoModal) return;
+  
+  const newTitle = editVideoTitleInput.value.trim();
+  const tagsVal = editVideoTagsInput.value.trim();
+  
+  if (!newTitle) {
+    alert('タイトルを入力してください。');
+    return;
+  }
+  
+  const newTags = tagsVal
+    .split(/[,，、]+/)
+    .map(t => t.trim())
+    .filter(t => t.length > 0);
+    
+  try {
+    await updateVideo(editingVideoForModal.id, newTitle, newTags);
+    
+    editVideoModal.classList.remove('active');
+    editingVideoForModal = null;
+    await loadVideos();
+  } catch (err) {
+    console.error('Failed to update video:', err);
+    alert('動画の更新に失敗しました。');
+  }
+}
+
+// Utils
+function escapeHtml(unsafe: string): string {
+  return unsafe
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+// Event Bindings
+document.getElementById('open-pin-btn')?.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  openPinModal();
+});
+document.getElementById('close-player-btn')?.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  closePlayer();
+});
+
+document.querySelectorAll('.close-modal-btn').forEach((btn) => {
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    closeModals();
+  });
+});
+
+document.getElementById('verify-pin-btn')?.addEventListener('click', verifyPin);
+
+pinInput?.addEventListener('keypress', (e: KeyboardEvent) => {
+  if (e.key === 'Enter') {
+    verifyPin();
+  }
+});
+
+document.getElementById('save-title-btn')?.addEventListener('click', saveTitle);
+document.getElementById('save-pin-btn')?.addEventListener('click', savePin);
+document.getElementById('add-video-btn')?.addEventListener('click', handleAddVideo);
+
+// Edit Video Modal Events
+cancelEditBtn?.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  closeModals();
+});
+saveVideoEditBtn?.addEventListener('click', saveVideoEdit);
+
+// Search Box Event Bindings
+if (searchInput) {
+  searchInput.addEventListener('input', () => {
+    searchKeyword = searchInput.value;
+    if (searchClearBtn) {
+      searchClearBtn.style.display = searchKeyword ? 'flex' : 'none';
+    }
+    renderGrid();
+  });
+}
+
+if (searchClearBtn) {
+  searchClearBtn.addEventListener('click', () => {
+    if (searchInput) {
+      searchInput.value = '';
+      searchKeyword = '';
+      searchClearBtn.style.display = 'none';
+      renderGrid();
+      searchInput.focus();
+    }
+  });
+}
+
+if (tagClearBtn) {
+  tagClearBtn.addEventListener('click', () => {
+    activeTagFilters = [];
+    updateTagActiveStates();
+    renderCategoryFilters();
+    renderGrid();
+  });
+}
+
+// Airtable Sync Event Binding (Save Settings Only)
+saveAirtableBtn?.addEventListener('click', async () => {
+  if (!airtableTokenInput || !airtableBaseInput || !airtableTableInput) return;
+
+  const token = airtableTokenInput.value.trim();
+  const baseId = airtableBaseInput.value.trim();
+  const tableName = airtableTableInput.value.trim();
+  const masterBaseId = airtableMasterBaseInput ? airtableMasterBaseInput.value.trim() : '';
+  const masterTableName = airtableMasterTableInput ? airtableMasterTableInput.value.trim() : '';
+
+  // Save to localStorage
+  localStorage.setItem('yt_airtable_token', token);
+  localStorage.setItem('yt_airtable_base_id', baseId);
+  localStorage.setItem('yt_airtable_table_name', tableName);
+  localStorage.setItem('yt_airtable_master_base_id', masterBaseId || 'appREDACTED_MASTER');
+  localStorage.setItem('yt_airtable_master_table_name', masterTableName || 'kids-theater-master');
+
+  updateHeaderSyncBtnVisibility();
+
+  if (!token || !baseId || !tableName) {
+    alert('設定を解除しました。');
+    return;
+  }
+
+  alert('Airtable連携設定を保存しました！最初の同期を開始します。');
+  
+  try {
+    const res = await triggerSync();
+    if (res) {
+      let msg = `Airtable初期同期に成功しました！\n動画 - 追加: ${res.added}件, 更新: ${res.updated}件, 削除: ${res.deleted}件, 送信: ${res.pushed}件`;
+      if (res.tagCategoriesError) {
+        msg += `\n\n⚠️ タグ大分類マスタの同期に失敗しました。\nエラー: ${res.tagCategoriesError}\n※AirtableのTokenに大分類ベースへのアクセス権限があるかご確認ください。`;
+      } else {
+        msg += `\nタグ大分類 - 同期: ${res.tagCategoriesSynced}件`;
+      }
+      alert(msg);
+    }
+  } catch (err: any) {
+    alert(`初期同期に失敗しました。\nエラー: ${err.message}`);
+  }
+});
+
+// Header Sync Button Event Binding
+headerSyncBtn?.addEventListener('click', async () => {
+  try {
+    const res = await triggerSync();
+    if (res) {
+      let msg = `Airtable同期に成功しました！\n動画 - 追加: ${res.added}件, 更新: ${res.updated}件, 削除: ${res.deleted}件, 送信: ${res.pushed}件`;
+      if (res.tagCategoriesError) {
+        msg += `\n\n⚠️ タグ大分類マスタの同期に失敗しました。\nエラー: ${res.tagCategoriesError}\n※AirtableのTokenに大分類ベースへのアクセス権限があるかご確認ください。`;
+      } else {
+        msg += `\nタグ大分類 - 同期: ${res.tagCategoriesSynced}件`;
+      }
+      alert(msg);
+    }
+  } catch (err: any) {
+    alert(`同期に失敗しました。\nエラー: ${err.message}`);
+  }
+});
+
+// Push local tags to Airtable master table
+pushTagsBtn?.addEventListener('click', async () => {
+  if (!isAirtableEnabled() || !pushTagsBtn) return;
+
+  const originalText = pushTagsBtn.textContent;
+  pushTagsBtn.disabled = true;
+  pushTagsBtn.textContent = '反映中...';
+
+  try {
+    const res = await pushLocalTagsToAirtable();
+    alert(`タグマスタへの反映が完了しました！\nチェックしたローカルタグ: ${res.checked}件\nAirtableに追加したタグ: ${res.added}件\n${res.added > 0 ? `追加されたタグ: ${res.addedTags.join(', ')}` : '新規追加されたタグはありません。'}`);
+    
+    // Refresh local lists and tags
+    await loadVideos();
+  } catch (err: any) {
+    console.error('Failed to push tags to Airtable:', err);
+    alert(`タグマスタへの反映に失敗しました。\nエラー: ${err.message || err}`);
+  } finally {
+    pushTagsBtn.disabled = false;
+    pushTagsBtn.textContent = originalText;
+  }
+});

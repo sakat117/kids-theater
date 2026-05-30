@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>キッズシアター</title>
+    <link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+
+<header>
+    <h1 id="app-title">キッズシアター</h1>
+    <div style="display: flex; align-items: center; gap: 0.5rem;">
+        <button class="settings-btn" id="header-sync-btn" title="Airtableと同期" style="display: none;">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+            </svg>
+        </button>
+        <button class="settings-btn" id="open-pin-btn" title="保護者設定">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        </button>
+    </div>
+</header>
+
+<main>
+    <div class="control-panel">
+        <div class="search-box">
+            <svg class="search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="text" id="search-input" placeholder="動画のタイトルやタグで検索...">
+            <button id="search-clear-btn" class="clear-btn" title="検索をクリア">×</button>
+        </div>
+        <div class="category-filter-container">
+            <div id="category-filter-list" class="category-filter-list">
+                <!-- Category filters will be dynamically injected here -->
+            </div>
+        </div>
+        <div id="tag-filter-dropdown" class="tag-filter-dropdown">
+            <div class="tag-filter-wrapper">
+                <div class="tag-filter-container">
+                    <div id="tag-filter-list" class="tag-filter-list">
+                        <!-- Tag filters will be dynamically injected here -->
+                    </div>
+                </div>
+                <button id="tag-clear-btn" class="tag-clear-btn" title="すべてのタグ選択をクリア">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    <span>クリア</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div id="video-grid" class="grid">
+        <!-- Videos will be injected here -->
+    </div>
+</main>
+
+<!-- Player Overlay -->
+<div id="player-overlay" class="overlay">
+    <button class="close-player" id="close-player-btn">×</button>
+    <div class="player-container" id="player-container">
+        <iframe id="player-iframe" src="about:blank" allow="autoplay; encrypted-media; gyroscope; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+    </div>
+</div>
+
+<!-- PIN Modal -->
+<div id="pin-modal" class="overlay">
+    <div class="modal">
+        <div class="modal-header">
+            <h2 class="modal-title">保護者確認</h2>
+            <button class="close-btn close-modal-btn">×</button>
+        </div>
+        <div class="form-group">
+            <label>暗証番号（デフォルト: 0000）</label>
+            <input type="password" id="pin-input" placeholder="PINを入力">
+            <div id="pin-error" style="color:var(--danger); margin-top:0.5rem; display:none;">PINが違います</div>
+        </div>
+        <button class="btn" id="verify-pin-btn">設定を開く</button>
+    </div>
+</div>
+
+<!-- Settings Modal -->
+<div id="settings-modal" class="overlay">
+    <div class="modal">
+        <div class="modal-header">
+            <h2 class="modal-title">保護者設定</h2>
+            <button class="close-btn close-modal-btn">×</button>
+        </div>
+        
+        <div class="form-group">
+            <label>サイトのタイトル</label>
+            <div style="display:flex; gap:0.5rem;">
+                <input type="text" id="title-input" placeholder="タイトル">
+                <button class="btn" id="save-title-btn">保存</button>
+            </div>
+        </div>
+
+        <div class="form-group">
+            <label>PINの変更</label>
+            <div style="display:flex; gap:0.5rem;">
+                <input type="text" id="new-pin-input" placeholder="新しい4桁のPIN">
+                <button class="btn" id="save-pin-btn">変更</button>
+            </div>
+        </div>
+
+        <div class="form-group" style="margin-top: 1.5rem; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 1.5rem;">
+            <label style="font-weight: bold; display: flex; align-items: center; gap: 0.5rem;">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: #17b890;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                Airtable 連携設定
+            </label>
+            <div style="display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.5rem;">
+                <label style="font-size: 0.8rem; margin-bottom: 0;">API トークン (共通)</label>
+                <input type="password" id="airtable-token-input" placeholder="Personal Access Token (pat...)">
+                
+                <label style="font-size: 0.8rem; margin-top: 0.5rem; margin-bottom: 0;">動画リスト設定</label>
+                <div style="display: flex; gap: 0.5rem;">
+                    <input type="text" id="airtable-base-input" placeholder="動画Base ID (app...)" style="flex: 1;">
+                    <input type="text" id="airtable-table-input" placeholder="動画Table Name (movie_list)" style="flex: 1;">
+                </div>
+
+                <label style="font-size: 0.8rem; margin-top: 0.5rem; margin-bottom: 0;">タグ大分類マスタ設定</label>
+                <div style="display: flex; gap: 0.5rem;">
+                    <input type="text" id="airtable-master-base-input" placeholder="大分類Base ID (app...)" style="flex: 1;">
+                    <input type="text" id="airtable-master-table-input" placeholder="大分類Table Name (kids-theater-master)" style="flex: 1;">
+                </div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.5rem;">
+                    <button class="btn" id="push-tags-btn" style="background: #a855f7; display: none;">ローカルタグをマスタに反映</button>
+                    <button class="btn" id="save-airtable-btn" style="background: #17b890;">設定を保存</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="settings-list">
+            <h3>動画の追加</h3>
+            <div class="form-group">
+                <label>YouTubeのURL（またはID）</label>
+                <input type="text" id="video-url-input" placeholder="https://youtu.be/..." style="margin-bottom:0.5rem;">
+                
+                <label>表示するタイトル</label>
+                <input type="text" id="video-title-input" placeholder="動画のタイトル" style="margin-bottom:0.5rem;">
+                
+                <label>タグ（カンマ区切り、任意）</label>
+                <div style="display:flex; gap:0.5rem;">
+                    <input type="text" id="video-tags-input" placeholder="例: アニメ, 音楽, お気に入り">
+                    <button class="btn" id="add-video-btn">追加</button>
+                </div>
+            </div>
+            
+            <h3>登録済みの動画</h3>
+            <div id="settings-video-list">
+                <!-- List injected here -->
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Edit Video Modal (Main screen card edit) -->
+<div id="edit-video-modal" class="overlay">
+    <div class="modal">
+        <div class="modal-header">
+            <h2 class="modal-title">動画の編集</h2>
+            <button class="close-btn close-modal-btn close-edit-modal-btn">×</button>
+        </div>
+        
+        <div class="form-group">
+            <label>タイトル（ファイル名）</label>
+            <input type="text" id="edit-video-title-input" placeholder="動画のタイトル">
+        </div>
+
+        <div class="form-group">
+            <label>タグ（カンマ区切り、任意）</label>
+            <input type="text" id="edit-video-tags-input" placeholder="例: アニメ, 音楽">
+        </div>
+
+        <div style="display:flex; gap:0.5rem; justify-content:flex-end; margin-top:1.5rem;">
+            <button class="btn" style="background:rgba(255,255,255,0.1);" id="cancel-edit-btn">キャンセル</button>
+            <button class="btn" id="save-video-edit-btn">保存する</button>
+        </div>
+    </div>
+</div>
+
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>
