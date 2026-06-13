@@ -1,0 +1,128 @@
+<div class="tab-content">
+    <!-- Form to register a Category Mapping -->
+    <div class="card">
+        <div class="card-title">
+            <span>タグの大分類設定</span>
+            <span class="htmx-indicator spinner" id="add-category-indicator"></span>
+        </div>
+        <form hx-post="/categories" 
+              hx-target="#category-list-body" 
+              hx-swap="afterbegin"
+              hx-indicator="#add-category-indicator"
+              hx-on::after-request="if(event.detail.successful) { this.reset(); const empty = document.getElementById('empty-category-row'); if(empty) empty.remove(); }"
+              onreset="resetCustomCategoryForm()">
+            <div class="form-group">
+                <label for="category-tag">タグ名</label>
+                <input type="text" id="category-tag" name="tag" placeholder="例: おんがく" required>
+            </div>
+            <div class="form-group">
+                <label for="category-select">大分類名（カテゴリ）</label>
+                <select id="category-select" name="category" onchange="checkCustomCategory(this)" required>
+                    <option value="" disabled selected>選択してください</option>
+                    {{range .UniqueCategories}}
+                        <option value="{{.}}">{{.}}</option>
+                    {{end}}
+                    <option value="__CUSTOM__">✨ 新しいカテゴリを入力...</option>
+                </select>
+                <input type="text" id="category-custom-input" placeholder="新しいカテゴリ名を入力してください" style="display: none; margin-top: 8px;">
+            </div>
+            <button type="submit" class="btn btn-primary">設定を登録する</button>
+        </form>
+    </div>
+
+    <!-- Category Mapping List -->
+    <div class="card">
+        <div class="card-title">
+            <span>大分類マスタ一覧 ({{len .Categories}})</span>
+            <span class="htmx-indicator spinner" id="category-list-indicator"></span>
+        </div>
+        
+        <table class="category-table">
+            <thead>
+                <tr>
+                    <th>タグ名</th>
+                    <th>大分類</th>
+                    <th style="width: 60px;"></th>
+                </tr>
+            </thead>
+            <tbody id="category-list-body">
+                {{range .Categories}}
+                    {{template "category-row" .}}
+                {{else}}
+                    <tr id="empty-category-row">
+                        <td colspan="3" class="text-muted" style="text-align: center; padding: 20px;">マスタデータがありません。</td>
+                    </tr>
+                {{end}}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{{define "category-row"}}
+<tr id="category-{{.AirtableRecordID}}">
+    <td><span class="tag-badge" style="font-size: 0.85rem;">{{.Tag}}</span></td>
+    <td>
+        <!-- Inline editing/select with htmx: when changes, patches instantly! -->
+        <select name="category" 
+                hx-patch="/categories/{{.AirtableRecordID}}" 
+                hx-trigger="change"
+                hx-target="this"
+                hx-swap="outerHTML"
+                style="padding: 6px 12px; font-size: 0.85rem; height: auto; width: auto; background: rgba(255,255,255,0.05); border-radius: 8px;">
+            {{$isDefault := or (eq .Category "おんがく") (eq .Category "アニメ") (eq .Category "べんきょう") (eq .Category "えいご") (eq .Category "その他")}}
+            {{if and (not $isDefault) (ne .Category "")}}
+                <option value="{{.Category}}" selected>{{.Category}}</option>
+            {{end}}
+            <option value="おんがく" {{if eq .Category "おんがく"}}selected{{end}}>おんがく 🎵</option>
+            <option value="アニメ" {{if eq .Category "アニメ"}}selected{{end}}>アニメ 🎬</option>
+            <option value="べんきょう" {{if eq .Category "べんきょう"}}selected{{end}}>べんきょう ✏️</option>
+            <option value="えいご" {{if eq .Category "えいご"}}selected{{end}}>えいご 🔤</option>
+            <option value="その他" {{if eq .Category "その他"}}selected{{end}}>その他 📦</option>
+        </select>
+    </td>
+    <td style="text-align: right;">
+        <button class="btn-icon-delete"
+                hx-delete="/categories/{{.AirtableRecordID}}"
+                hx-target="#category-{{.AirtableRecordID}}"
+                hx-swap="delete"
+                hx-confirm="本当にこの設定を削除しますか？"
+                title="削除">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" style="width: 18px; height: 18px;">
+              <path stroke-linecap="round" stroke-linejoin="round" d="m14.74 9-.34 6.8m-2.52 0L11.56 9m8.15-3.05c.78.042 1.354.76 1.354 1.536V18a2.25 2.25 0 0 1-2.25 2.25H6.75A2.25 2.25 0 0 1 4.5 18V7.5c0-.776.574-1.494 1.354-1.536 2.095-.108 4.199-.162 6.301-.162m3.6 0c1.077 0 2.03-.66 2.385-1.666L17.447 3.5c.342-1.05 1.4-1.75 2.533-1.75h4.04c1.134 0 2.19.7 2.532 1.75l.707 2.166m-12.01 0h12.01" />
+            </svg>
+        </button>
+    </td>
+</tr>
+{{end}}
+
+<script>
+function checkCustomCategory(selectEl) {
+    const customInput = document.getElementById('category-custom-input');
+    if (!customInput) return;
+    if (selectEl.value === '__CUSTOM__') {
+        customInput.style.display = 'block';
+        customInput.required = true;
+        customInput.focus();
+        selectEl.removeAttribute('name');
+        customInput.setAttribute('name', 'category');
+    } else {
+        customInput.style.display = 'none';
+        customInput.required = false;
+        customInput.value = '';
+        selectEl.setAttribute('name', 'category');
+        customInput.removeAttribute('name');
+    }
+}
+
+function resetCustomCategoryForm() {
+    const selectEl = document.getElementById('category-select');
+    const customInput = document.getElementById('category-custom-input');
+    if (selectEl && customInput) {
+        selectEl.setAttribute('name', 'category');
+        customInput.removeAttribute('name');
+        customInput.style.display = 'none';
+        customInput.required = false;
+        customInput.value = '';
+    }
+}
+</script>

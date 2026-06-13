@@ -1,0 +1,262 @@
+<div class="tab-content">
+    <!-- Form to register a video -->
+    <div class="card">
+        <div class="card-title">
+            <span>新規動画の登録</span>
+            <span class="htmx-indicator spinner" id="add-video-indicator"></span>
+        </div>
+        <form hx-post="/videos" 
+              hx-target="#video-list" 
+              hx-swap="afterbegin"
+              hx-indicator="#add-video-indicator"
+              id="add-video-form"
+              hx-on::after-request="if(event.detail.successful) { this.reset(); document.getElementById('form-error').innerHTML = ''; resetTagPicker(); }">
+            <div class="form-group">
+                <label for="video-url">YouTube URL または動画ID</label>
+                <input type="text" id="video-url" name="url" placeholder="https://www.youtube.com/watch?v=..." required>
+            </div>
+            <div class="form-group">
+                <label for="video-title">タイトル (空欄の場合はYouTubeから取得試行)</label>
+                <input type="text" id="video-title" name="title" placeholder="例: アンパンマンのマーチ">
+            </div>
+            <div class="form-group">
+                <label>タグ</label>
+                <div class="tag-picker" id="tag-picker">
+                    <div class="tag-picker-chips" id="tag-picker-chips">
+                        <input type="text" class="tag-picker-input" id="tag-picker-input"
+                               placeholder="タグを入力または選択..." autocomplete="off">
+                    </div>
+                    <input type="hidden" id="tag-picker-hidden" name="tags" value="">
+                    <div class="tag-picker-dropdown" id="tag-picker-dropdown"></div>
+                </div>
+            </div>
+            <div id="form-error"></div>
+            <button type="submit" class="btn btn-primary">登録する</button>
+        </form>
+    </div>
+
+    <!-- Video List -->
+    <div class="card">
+        <div class="card-title">
+            <span>登録済みの動画 ({{len .Videos}})</span>
+            <span class="htmx-indicator spinner" id="list-indicator"></span>
+        </div>
+        
+        <!-- Live Search -->
+        <div class="form-group" style="margin-bottom: 20px;">
+            <input type="search" name="search" placeholder="動画を検索..." 
+                   hx-get="/videos/search"
+                   hx-trigger="keyup changed delay:300ms, search" 
+                   hx-target="#video-list"
+                   hx-indicator="#list-indicator">
+        </div>
+
+        <div id="video-list">
+            {{range .Videos}}
+                {{template "video-item" .}}
+            {{else}}
+                <div class="text-muted" style="text-align: center; padding: 20px;" id="no-videos-message">動画が登録されていません。</div>
+            {{end}}
+        </div>
+    </div>
+</div>
+
+{{define "video-item"}}
+<div class="video-item" id="video-{{.AirtableRecordID}}">
+    <img class="video-thumbnail" src="https://i.ytimg.com/vi/{{.ID}}/hqdefault.jpg" alt="thumbnail" onerror="this.src='https://images.unsplash.com/photo-1611162617213-7d7a39e9b1d7?w=100&auto=format&fit=crop&q=60'">
+    <div class="video-details">
+        <div class="video-title" title="{{.Title}}">{{.Title}}</div>
+        <div class="video-tags">
+            {{range .Tags}}
+                <span class="tag-badge">{{.}}</span>
+            {{end}}
+        </div>
+    </div>
+    <div class="video-actions">
+        <button class="btn-icon-delete"
+                hx-delete="/videos/{{.AirtableRecordID}}"
+                hx-target="#video-{{.AirtableRecordID}}"
+                hx-swap="delete"
+                hx-confirm="本当にこの動画を削除しますか？"
+                title="削除">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" style="width: 20px; height: 20px;">
+              <path stroke-linecap="round" stroke-linejoin="round" d="m14.74 9-.34 6.8m-2.52 0L11.56 9m8.15-3.05c.78.042 1.354.76 1.354 1.536V18a2.25 2.25 0 0 1-2.25 2.25H6.75A2.25 2.25 0 0 1 4.5 18V7.5c0-.776.574-1.494 1.354-1.536 2.095-.108 4.199-.162 6.301-.162m3.6 0c1.077 0 2.03-.66 2.385-1.666L17.447 3.5c.342-1.05 1.4-1.75 2.533-1.75h4.04c1.134 0 2.19.7 2.532 1.75l.707 2.166m-12.01 0h12.01" />
+            </svg>
+        </button>
+    </div>
+</div>
+{{end}}
+
+<script>
+// All known tags from the master table (rendered server-side)
+var ALL_TAGS = ALL_TAGS || [
+    {{range .DistinctTags}}
+    "{{.}}",
+    {{end}}
+];
+
+// Currently selected tags - isolated per tab load
+var selectedTags = [];
+
+// Immediately init on HTMX dynamic load
+initTagPickerElements();
+
+function initTagPickerElements() {
+    var input = document.getElementById('tag-picker-input');
+    var chips = document.getElementById('tag-picker-chips');
+    var dropdown = document.getElementById('tag-picker-dropdown');
+    if (!input || !dropdown) return;
+
+    // Reset only if this is a real init (not called from renderChips)
+    if (!window._tagPickerInitialized) {
+        selectedTags = [];
+        window._tagPickerInitialized = true;
+    }
+
+    bindTagPickerInput(input, dropdown);
+}
+
+function bindTagPickerInput(input, dropdown) {
+    // Focus: show all tags
+    input.addEventListener('focus', function() {
+        filterAndShowDropdown(this.value, dropdown);
+    });
+
+    // Input: filter tags
+    input.addEventListener('input', function() {
+        filterAndShowDropdown(this.value, dropdown);
+    });
+
+    // Keyboard: enter/comma adds, backspace removes
+    input.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter' || e.key === ',') {
+            e.preventDefault();
+            var val = this.value.trim().replace(/,/g, '');
+            if (val) { addTag(val); }
+        }
+        if (e.key === 'Backspace' && this.value === '' && selectedTags.length > 0) {
+            removeTag(selectedTags[selectedTags.length - 1]);
+        }
+    });
+}
+
+// Click outside to close dropdown (one listener on document)
+document.addEventListener('click', function(e) {
+    var picker = document.getElementById('tag-picker');
+    if (picker && !picker.contains(e.target)) {
+        var d = document.getElementById('tag-picker-dropdown');
+        if (d) d.classList.remove('visible');
+    }
+});
+
+function filterAndShowDropdown(query, dropdown) {
+    if (!dropdown) dropdown = document.getElementById('tag-picker-dropdown');
+    if (!dropdown) return;
+
+    var q = query.toLowerCase().trim();
+    var matches = ALL_TAGS.filter(function(t) {
+        return t.toLowerCase().includes(q) && selectedTags.indexOf(t) === -1;
+    });
+
+    if (q && !ALL_TAGS.some(function(t) { return t.toLowerCase() === q; })) {
+        dropdown.innerHTML =
+            '<div class="tag-picker-option tag-picker-new" onclick="addNewTag(\'' + escapeJs(q) + '\')">' +
+                '✨ 「' + escapeHtml(q) + '」を新しく追加' +
+            '</div>' +
+            matches.map(function(t) {
+                return '<div class="tag-picker-option" onclick="addTag(\'' + escapeJs(t) + '\')">' + escapeHtml(t) + '</div>';
+            }).join('');
+    } else {
+        dropdown.innerHTML = matches.map(function(t) {
+            return '<div class="tag-picker-option" onclick="addTag(\'' + escapeJs(t) + '\')">' + escapeHtml(t) + '</div>';
+        }).join('');
+    }
+
+    if (dropdown.innerHTML) {
+        dropdown.classList.add('visible');
+    } else {
+        dropdown.classList.remove('visible');
+    }
+}
+
+window.addTag = function(tag) {
+    if (selectedTags.indexOf(tag) !== -1) return;
+    selectedTags.push(tag);
+    renderChips();
+    updateHidden();
+    var input = document.getElementById('tag-picker-input');
+    if (input) { input.value = ''; input.focus(); }
+    var dropdown = document.getElementById('tag-picker-dropdown');
+    if (dropdown) dropdown.classList.remove('visible');
+};
+
+window.removeTag = function(tag) {
+    selectedTags = selectedTags.filter(function(t) { return t !== tag; });
+    renderChips();
+    updateHidden();
+    var input = document.getElementById('tag-picker-input');
+    if (input) input.focus();
+};
+
+window.addNewTag = function(tag) {
+    fetch('/tags', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: 'tag=' + encodeURIComponent(tag)
+    }).then(function(res) {
+        if (res.ok) {
+            if (ALL_TAGS.indexOf(tag) === -1) ALL_TAGS.push(tag);
+        }
+        addTag(tag);
+    }).catch(function() {
+        addTag(tag);
+    });
+};
+
+function renderChips() {
+    var chips = document.getElementById('tag-picker-chips');
+    if (!chips) return;
+    chips.innerHTML = selectedTags.map(function(t) {
+        return '<span class="tag-picker-chip" onclick="removeTag(\'' + escapeJs(t) + '\')">' +
+            escapeHtml(t) +
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
+                '<path d="M18 6L6 18M6 6l12 12"/>' +
+            '</svg>' +
+        '</span>';
+    }).join('') + '<input type="text" class="tag-picker-input" id="tag-picker-input" placeholder="タグを入力または選択..." autocomplete="off">';
+
+    // Re-bind the fresh input
+    var newInput = document.getElementById('tag-picker-input');
+    var dropdown = document.getElementById('tag-picker-dropdown');
+    if (newInput && dropdown) bindTagPickerInput(newInput, dropdown);
+}
+
+function updateHidden() {
+    var hidden = document.getElementById('tag-picker-hidden');
+    if (hidden) hidden.value = selectedTags.join(',');
+}
+
+window.resetTagPicker = function() {
+    selectedTags = [];
+    var chips = document.getElementById('tag-picker-chips');
+    var hidden = document.getElementById('tag-picker-hidden');
+    var dropdown = document.getElementById('tag-picker-dropdown');
+    if (chips) {
+        chips.innerHTML = '<input type="text" class="tag-picker-input" id="tag-picker-input" placeholder="タグを入力または選択..." autocomplete="off">';
+        var newInput = document.getElementById('tag-picker-input');
+        if (newInput && dropdown) bindTagPickerInput(newInput, dropdown);
+    }
+    if (hidden) hidden.value = '';
+    if (dropdown) dropdown.classList.remove('visible');
+};
+
+function escapeHtml(str) {
+    var div = document.createElement('div');
+    div.textContent = str;
+    return div.innerHTML;
+}
+
+function escapeJs(str) {
+    return str.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+</script>
