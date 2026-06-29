@@ -5,6 +5,10 @@ import {
   pushLocalTagsToAirtable
 } from './airtable';
 import {
+  isBQEnabled,
+  syncWithBQ
+} from './bigquery';
+import {
   migrateAndSeedDb,
   getVideos,
   getTagCategories,
@@ -13,6 +17,8 @@ import {
   deleteVideo,
   updateVideo
 } from './videoService';
+
+export {};
 
 // State
 let videos: Video[] = [];
@@ -80,34 +86,47 @@ if (airtableTokenInput) airtableTokenInput.value = localStorage.getItem('yt_airt
 if (airtableBaseInput) airtableBaseInput.value = localStorage.getItem('yt_airtable_base_id') || '';
 if (airtableTableInput) airtableTableInput.value = localStorage.getItem('yt_airtable_table_name') || '';
 if (airtableMasterBaseInput) airtableMasterBaseInput.value = localStorage.getItem('yt_airtable_master_base_id') || 'appREDACTED_MASTER';
-if (airtableMasterTableInput) airtableMasterTableInput.value = localStorage.getItem('yt_airtable_master_table_name') || 'kids-theater-master';
+if (airtableMasterTableInput) airtableMasterTableInput.value = localStorage.getItem('yt_airtable_master_table_name') || 'tag_master';
 
 function updateHeaderSyncBtnVisibility(): void {
-  const enabled = isAirtableEnabled();
+  const bqEnabled = isBQEnabled();
+  const airtableEnabled = isAirtableEnabled();
   if (headerSyncBtn) {
-    headerSyncBtn.style.display = enabled ? 'inline-flex' : 'none';
+    headerSyncBtn.style.display = (bqEnabled || airtableEnabled) ? 'inline-flex' : 'none';
   }
   if (pushTagsBtn) {
-    pushTagsBtn.style.display = enabled ? 'inline-block' : 'none';
+    pushTagsBtn.style.display = airtableEnabled ? 'inline-block' : 'none';
   }
 }
 updateHeaderSyncBtnVisibility();
 
 initDb().catch(err => console.error('Database initialization failed:', err));
 
-// Airtable Sync Trigger Helper
+// Sync Trigger Helper (works with both BQ and Airtable)
 async function triggerSync(): Promise<any> {
-  if (!isAirtableEnabled() || !headerSyncBtn) return;
+  if (!headerSyncBtn) return;
+  const bqEnabled = isBQEnabled();
+  const airtableEnabled = isAirtableEnabled();
+  if (!bqEnabled && !airtableEnabled) return;
+
   headerSyncBtn.classList.add('syncing');
   headerSyncBtn.title = '同期中...';
   try {
-    const res = await syncWithAirtable();
-    const nowStr = new Date().toLocaleTimeString();
-    headerSyncBtn.title = `同期完了 (${nowStr})`;
-    await loadVideos();
-    return res;
+    if (bqEnabled) {
+      const res = await syncWithBQ();
+      const nowStr = new Date().toLocaleTimeString();
+      headerSyncBtn.title = `同期完了 (${nowStr})`;
+      await loadVideos();
+      return res;
+    } else {
+      const res = await syncWithAirtable();
+      const nowStr = new Date().toLocaleTimeString();
+      headerSyncBtn.title = `同期完了 (${nowStr})`;
+      await loadVideos();
+      return res;
+    }
   } catch (err) {
-    console.error('Airtable sync failed:', err);
+    console.error('Sync failed:', err);
     headerSyncBtn.title = '同期失敗';
     throw err;
   } finally {
@@ -736,6 +755,7 @@ function renderSettingsList(): void {
       const actionsDiv = document.createElement('div');
       actionsDiv.style.display = 'flex';
       actionsDiv.style.gap = '0.5rem';
+      actionsDiv.style.marginRight = '1rem';
       
       const editBtn = document.createElement('button');
       editBtn.className = 'btn';
@@ -886,7 +906,7 @@ if (tagClearBtn) {
   });
 }
 
-// Airtable Sync Event Binding (Save Settings Only)
+// Airtable/BQ Sync Event Binding (Save Settings Only)
 saveAirtableBtn?.addEventListener('click', async () => {
   if (!airtableTokenInput || !airtableBaseInput || !airtableTableInput) return;
 
@@ -901,7 +921,7 @@ saveAirtableBtn?.addEventListener('click', async () => {
   localStorage.setItem('yt_airtable_base_id', baseId);
   localStorage.setItem('yt_airtable_table_name', tableName);
   localStorage.setItem('yt_airtable_master_base_id', masterBaseId || 'appREDACTED_MASTER');
-  localStorage.setItem('yt_airtable_master_table_name', masterTableName || 'kids-theater-master');
+  localStorage.setItem('yt_airtable_master_table_name', masterTableName || 'tag_master');
 
   updateHeaderSyncBtnVisibility();
 
@@ -915,12 +935,7 @@ saveAirtableBtn?.addEventListener('click', async () => {
   try {
     const res = await triggerSync();
     if (res) {
-      let msg = `Airtable初期同期に成功しました！\n動画 - 追加: ${res.added}件, 更新: ${res.updated}件, 削除: ${res.deleted}件, 送信: ${res.pushed}件`;
-      if (res.tagCategoriesError) {
-        msg += `\n\n⚠️ タグ大分類マスタの同期に失敗しました。\nエラー: ${res.tagCategoriesError}\n※AirtableのTokenに大分類ベースへのアクセス権限があるかご確認ください。`;
-      } else {
-        msg += `\nタグ大分類 - 同期: ${res.tagCategoriesSynced}件`;
-      }
+      let msg = `同期に成功しました！\n動画 - 追加: ${res.added}件, 更新: ${res.updated}件, 削除: ${res.deleted}件, 送信: ${res.pushed}件`;
       alert(msg);
     }
   } catch (err: any) {
@@ -933,12 +948,7 @@ headerSyncBtn?.addEventListener('click', async () => {
   try {
     const res = await triggerSync();
     if (res) {
-      let msg = `Airtable同期に成功しました！\n動画 - 追加: ${res.added}件, 更新: ${res.updated}件, 削除: ${res.deleted}件, 送信: ${res.pushed}件`;
-      if (res.tagCategoriesError) {
-        msg += `\n\n⚠️ タグ大分類マスタの同期に失敗しました。\nエラー: ${res.tagCategoriesError}\n※AirtableのTokenに大分類ベースへのアクセス権限があるかご確認ください。`;
-      } else {
-        msg += `\nタグ大分類 - 同期: ${res.tagCategoriesSynced}件`;
-      }
+      let msg = `同期に成功しました！\n動画 - 追加: ${res.added}件, 更新: ${res.updated}件, 削除: ${res.deleted}件, 送信: ${res.pushed}件`;
       alert(msg);
     }
   } catch (err: any) {
