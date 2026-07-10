@@ -1,11 +1,21 @@
-# Wails binary
+# Wails/Go binary
 kids-theater
 kids-theater.exe
+web-app-bin
 
-# Node/Frontend
+# Node / Frontend dependencies
 node_modules/
 frontend/node_modules/
+
+# Frontend build output
 frontend/dist/
+dist/
+
+# Built static assets (compiled from frontend/ via make build)
+www/
+
+# Crush AI state files
+.crush/
 
 # OS specific files
 .DS_Store
@@ -25,6 +35,27 @@ Thumbs.db
 *.sln
 *.sw?
 
+# Editor temporary files
+*~
+*.swp
+*.swo
+
+# Credentials
+gcp-bq-key.json
+
+# Environment variables
+.env
+.env.local
+
+# Database files (SQLite, etc.)
+*.db
+*.db-shm
+*.db-wal
+
 # Temporary files
 .tmp/
 *.log
+
+# Python bytecode
+__pycache__/
+*.pyc

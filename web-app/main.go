@@ -1,19 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
 	"html/template"
-	"io"
 	"log"
 	"net/http"
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"kids-theater/internal/cache"
+	"kids-theater/internal/youtube"
 	"kids-theater/web-app/repository"
 )
 
@@ -30,26 +33,100 @@ type CategoryRowData struct {
 }
 
 var (
-	tmpl *template.Template
-	repo repository.Repository
+	tmpl             *template.Template
+	repo             repository.Repository
+	cachedCategories []repository.TagCategory
+	categoriesLoaded bool
+	catMu            sync.RWMutex
+	htmlCache        = cache.New[[]byte](5 * time.Minute)
 )
 
-// Default credentials found in the codebase
-const (
-	defaultToken           = "REDACTED_AIRTABLE_PAT"
-	defaultBaseID          = "appREDACTED_MOVIES"
-	defaultTableName       = "movie_list"
-	defaultMasterBaseID    = "appREDACTED_MASTER"
-	defaultMasterTableName = "tag_master"
+// loadCategories fetches categories from BQ into the in-memory cache (once).
+func loadCategories(ctx context.Context) error {
+	catMu.Lock()
+	defer catMu.Unlock()
+	if categoriesLoaded {
+		return nil
+	}
+	cats, err := repo.GetTagCategories(ctx)
+	if err != nil {
+		return err
+	}
+	cachedCategories = cats
+	categoriesLoaded = true
+	return nil
+}
 
+// getCategories returns a sorted copy from the in-memory cache.
+func getCategories() []repository.TagCategory {
+	catMu.RLock()
+	defer catMu.RUnlock()
+	if !categoriesLoaded {
+		return nil
+	}
+	out := make([]repository.TagCategory, len(cachedCategories))
+	copy(out, cachedCategories)
+	return out
+}
+
+// invalidateCategories resets the data cache so the next loadCategories re-fetches.
+func invalidateCategories() {
+	catMu.Lock()
+	defer catMu.Unlock()
+	categoriesLoaded = false
+}
+
+// addCategoryToCache appends a category to the in-memory cache.
+func addCategoryToCache(tc repository.TagCategory) {
+	catMu.Lock()
+	defer catMu.Unlock()
+	cachedCategories = append(cachedCategories, tc)
+}
+
+// deleteCategoryFromCache removes a category by tag from the in-memory cache.
+func deleteCategoryFromCache(tag string) {
+	catMu.Lock()
+	defer catMu.Unlock()
+	for i, c := range cachedCategories {
+		if c.Tag == tag {
+			cachedCategories = append(cachedCategories[:i], cachedCategories[i+1:]...)
+			return
+		}
+	}
+}
+
+// updateCategoryInCache updates the category name for a tag in the in-memory cache.
+func updateCategoryInCache(tag, category string) {
+	catMu.Lock()
+	defer catMu.Unlock()
+	for i, c := range cachedCategories {
+		if c.Tag == tag {
+			cachedCategories[i].Category = category
+			return
+		}
+	}
+}
+
+// BigQuery defaults (Airtable defaults removed — set env vars explicitly)
+const (
 	defaultBQProject = "your-gcp-project-id"
 	defaultBQDataset = "kids_theater"
 )
 
 func init() {
-	// Parse templates
+	// Parse templates with custom functions
 	var err error
-	tmpl, err = template.ParseFS(templatesFS, "templates/index.html", "templates/videos.html", "templates/categories.html")
+	tmpl = template.New("").Funcs(template.FuncMap{
+		"safeCSSID": func(s string) string {
+			return strings.Map(func(r rune) rune {
+				if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+					return r
+				}
+				return '-'
+			}, s)
+		},
+	})
+	tmpl, err = tmpl.ParseFS(templatesFS, "templates/index.html", "templates/videos.html", "templates/categories.html")
 	if err != nil {
 		log.Fatalf("Failed to parse templates: %v", err)
 	}
@@ -75,27 +152,23 @@ func init() {
 func initAirtableRepo() {
 	token := os.Getenv("AIRTABLE_TOKEN")
 	if token == "" {
-		token = defaultToken
+		log.Fatal("AIRTABLE_TOKEN environment variable is required for Airtable backend")
 	}
 	baseID := os.Getenv("AIRTABLE_BASE_ID")
 	if baseID == "" {
-		baseID = defaultBaseID
+		log.Fatal("AIRTABLE_BASE_ID environment variable is required for Airtable backend")
 	}
 	tableName := os.Getenv("AIRTABLE_TABLE_NAME")
 	if tableName == "" {
-		tableName = defaultTableName
+		tableName = "movie_list"
 	}
 	masterBaseID := os.Getenv("AIRTABLE_MASTER_BASE_ID")
 	if masterBaseID == "" {
-		if os.Getenv("AIRTABLE_BASE_ID") != "" {
-			masterBaseID = baseID
-		} else {
-			masterBaseID = defaultMasterBaseID
-		}
+		masterBaseID = baseID
 	}
 	masterTableName := os.Getenv("AIRTABLE_MASTER_TABLE_NAME")
 	if masterTableName == "" {
-		masterTableName = defaultMasterTableName
+		masterTableName = "tag_master"
 	}
 
 	log.Printf("Connecting to Airtable base: %s, master base: %s", baseID, masterBaseID)
@@ -163,14 +236,47 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if err := tmpl.ExecuteTemplate(w, "index.html", nil); err != nil {
+
+	// Pre-render both tabs at initial load
+	var videosHTML, categoriesHTML string
+
+	if cached, ok := htmlCache.Get("html:tab:videos"); ok {
+		videosHTML = string(cached)
+	} else {
+		videosHTML = renderTabVideos(r.Context())
+	}
+
+	if cached, ok := htmlCache.Get("html:tab:categories:tag:asc"); ok {
+		categoriesHTML = string(cached)
+	} else {
+		categoriesHTML = renderTabCategories(r.Context(), "tag", "asc")
+	}
+
+	data := struct {
+		VideosTab     template.HTML
+		CategoriesTab template.HTML
+	}{
+		VideosTab:     template.HTML(videosHTML),
+		CategoriesTab: template.HTML(categoriesHTML),
+	}
+
+	if err := tmpl.ExecuteTemplate(w, "index.html", data); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
 
 // GET /tab/videos - Fetches and renders videos.html tab content
 func handleTabVideos(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	html := renderTabVideos(r.Context())
+	w.Header().Set("Content-Type", "text/html")
+	w.Write([]byte(html))
+}
+
+func renderTabVideos(ctx context.Context) string {
+	// Check cached HTML first
+	if cached, ok := htmlCache.Get("html:tab:videos"); ok {
+		return string(cached)
+	}
 
 	// Parallelize independent queries
 	type videosResult struct {
@@ -197,9 +303,7 @@ func handleTabVideos(w http.ResponseWriter, r *http.Request) {
 	vr := <-videosCh
 	if vr.err != nil {
 		log.Printf("Error fetching videos: %v", vr.err)
-		w.Header().Set("Content-Type", "text/html")
-		w.Write([]byte(fmt.Sprintf(`<div class="alert alert-error">動画の読み込みに失敗しました: %v</div>`, vr.err)))
-		return
+		return fmt.Sprintf(`<div class="alert alert-error">動画の読み込みに失敗しました: %v</div>`, vr.err)
 	}
 
 	tr := <-tagsCh
@@ -217,20 +321,45 @@ func handleTabVideos(w http.ResponseWriter, r *http.Request) {
 		DistinctTags: distinctTags,
 	}
 
-	if err := tmpl.ExecuteTemplate(w, "videos.html", data); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "videos.html", data); err != nil {
+		return fmt.Sprintf(`<div class="alert alert-error">テンプレートエラー: %v</div>`, err)
 	}
+	html := buf.String()
+	htmlCache.Set("html:tab:videos", []byte(html))
+	return html
 }
 
-// GET /tab/categories - Fetches and renders categories.html tab content
+// GET /tab/categories?sortBy=tag&sortOrder=asc - Fetches and renders categories.html tab content
 func handleTabCategories(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	categories, err := repo.GetTagCategories(ctx)
-	if err != nil {
-		log.Printf("Error fetching categories: %v", err)
-		w.Header().Set("Content-Type", "text/html")
-		w.Write([]byte(fmt.Sprintf(`<div class="alert alert-error">大分類マスタの読み込みに失敗しました: %v</div>`, err)))
-		return
+	sortBy := r.URL.Query().Get("sortBy")
+	sortOrder := r.URL.Query().Get("sortOrder")
+	html := renderTabCategories(r.Context(), sortBy, sortOrder)
+	w.Header().Set("Content-Type", "text/html")
+	w.Write([]byte(html))
+}
+
+func renderTabCategories(ctx context.Context, sortBy, sortOrder string) string {
+	// Normalize sort parameters
+	if sortBy != "tag" && sortBy != "category" {
+		sortBy = "tag"
+	}
+	desc := sortOrder == "desc"
+	cacheKey := fmt.Sprintf("html:tab:categories:%s:%s", sortBy, sortOrder)
+
+	// Check cached HTML first
+	if cached, ok := htmlCache.Get(cacheKey); ok {
+		return string(cached)
+	}
+
+	// Ensure categories are loaded (lazy load from BQ once)
+	categories := getCategories()
+	if categories == nil {
+		if err := loadCategories(ctx); err != nil {
+			log.Printf("Error fetching categories: %v", err)
+			return fmt.Sprintf(`<div class="alert alert-error">大分類マスタの読み込みに失敗しました: %v</div>`, err)
+		}
+		categories = getCategories()
 	}
 
 	uniqueCats := make(map[string]bool)
@@ -253,6 +382,20 @@ func handleTabCategories(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(uniqueCatList)
 
+	// Sort categories by the requested field
+	sort.SliceStable(categories, func(i, j int) bool {
+		a := categories[i].Tag
+		b := categories[j].Tag
+		if sortBy == "category" {
+			a = categories[i].Category
+			b = categories[j].Category
+		}
+		if desc {
+			return a > b
+		}
+		return a < b
+	})
+
 	rowDataList := make([]CategoryRowData, len(categories))
 	for i, cat := range categories {
 		rowDataList[i] = CategoryRowData{
@@ -264,14 +407,22 @@ func handleTabCategories(w http.ResponseWriter, r *http.Request) {
 	data := struct {
 		Categories       []CategoryRowData
 		UniqueCategories []string
+		SortBy           string
+		SortOrder        string
 	}{
 		Categories:       rowDataList,
 		UniqueCategories: uniqueCatList,
+		SortBy:           sortBy,
+		SortOrder:        sortOrder,
 	}
 
-	if err := tmpl.ExecuteTemplate(w, "categories.html", data); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "categories.html", data); err != nil {
+		return fmt.Sprintf(`<div class="alert alert-error">テンプレートエラー: %v</div>`, err)
 	}
+	html := buf.String()
+	htmlCache.Set(cacheKey, []byte(html))
+	return html
 }
 
 // POST /videos - Registers a new video
@@ -286,7 +437,7 @@ func handleAddVideo(w http.ResponseWriter, r *http.Request) {
 	title := r.FormValue("title")
 	tagsRaw := r.FormValue("tags")
 
-	videoID := extractVideoID(urlOrID)
+	videoID := youtube.ExtractID(urlOrID)
 	if videoID == "" {
 		w.Header().Set("Content-Type", "text/html")
 		w.Write([]byte(`<div class="alert alert-error" style="margin-top: 10px;">YouTubeのURLまたは動画IDが正しくありません</div>`))
@@ -295,7 +446,7 @@ func handleAddVideo(w http.ResponseWriter, r *http.Request) {
 
 	// Try fetching title from YouTube if left blank
 	if title == "" {
-		title = fetchVideoTitle(videoID)
+		title = youtube.FetchTitle(videoID)
 		if title == "" {
 			title = "無題の動画"
 		}
@@ -343,6 +494,8 @@ func handleAddVideo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	htmlCache.DeletePrefix("html:tab:videos")
+
 	v.AirtableRecordID = recordID
 
 	// Return rendered new video element (and trigger a dynamic update)
@@ -366,6 +519,8 @@ func handleDeleteVideo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	htmlCache.DeletePrefix("html:tab:videos")
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -445,8 +600,10 @@ func handleAddCategory(w http.ResponseWriter, r *http.Request) {
 
 	tc.AirtableRecordID = recordID
 
-	// Fetch all categories to collect unique list of categories for the select options of the new row
-	categories, _ := repo.GetTagCategories(ctx)
+	addCategoryToCache(tc)
+
+	// Collect unique categories from in-memory cache
+	categories := getCategories()
 	uniqueCats := make(map[string]bool)
 	if category != "" {
 		uniqueCats[category] = true
@@ -501,6 +658,8 @@ func handlePatchCategory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	updateCategoryInCache(recordID, category)
 
 	// Return just the updated select dropdown to replace the old one
 	w.Header().Set("Content-Type", "text/html")
@@ -576,6 +735,8 @@ func handleAddTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	addCategoryToCache(tc)
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"tag": tag, "status": "added"})
 }
@@ -602,69 +763,7 @@ func handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	deleteCategoryFromCache(recordID)
+
 	w.WriteHeader(http.StatusOK)
-}
-
-// Utility to parse YouTube video IDs
-func extractVideoID(input string) string {
-	input = strings.TrimSpace(input)
-	if len(input) == 11 {
-		return input
-	}
-	// Normal watch URLs
-	if idx := strings.Index(input, "v="); idx != -1 {
-		id := input[idx+2:]
-		if len(id) >= 11 {
-			return id[:11]
-		}
-	}
-	// Short URLs (youtu.be/xxx)
-	if idx := strings.Index(input, "youtu.be/"); idx != -1 {
-		id := input[idx+9:]
-		if len(id) >= 11 {
-			return id[:11]
-		}
-	}
-	// Embed URLs (youtube.com/embed/xxx)
-	if idx := strings.Index(input, "embed/"); idx != -1 {
-		id := input[idx+6:]
-		if len(id) >= 11 {
-			return id[:11]
-		}
-	}
-	return ""
-}
-
-// Scrape video title from YouTube watch page directly
-func fetchVideoTitle(videoID string) string {
-	client := &http.Client{Timeout: 5 * time.Second}
-	url := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return ""
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
-	resp, err := client.Do(req)
-	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024)) // Read first 128KB
-	if err != nil {
-		return ""
-	}
-	body := string(bodyBytes)
-
-	titleStart := strings.Index(body, "<title>")
-	if titleStart == -1 {
-		return ""
-	}
-	titleEnd := strings.Index(body, "</title>")
-	if titleEnd == -1 || titleEnd <= titleStart {
-		return ""
-	}
-	rawTitle := body[titleStart+7 : titleEnd]
-	rawTitle = strings.TrimSuffix(rawTitle, " - YouTube")
-	return strings.TrimSpace(rawTitle)
 }

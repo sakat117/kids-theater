@@ -256,6 +256,23 @@ input:focus, select:focus {
   background: rgba(239, 68, 68, 0.1);
 }
 
+.btn-icon-refresh {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 8px;
+  border-radius: 50%;
+  transition: var(--transition-smooth);
+  margin-left: auto;
+}
+
+.btn-icon-refresh:active {
+  color: var(--color-primary);
+  background: rgba(99, 102, 241, 0.1);
+  transform: rotate(90deg);
+}
+
 /* Master Categories Management */
 .category-table {
   width: 100%;
@@ -273,6 +290,29 @@ input:focus, select:focus {
 .category-table th {
   color: var(--text-secondary);
   font-weight: 600;
+}
+
+.category-table .sort-header {
+  color: var(--text-secondary);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: var(--transition-smooth);
+}
+
+.category-table .sort-header:hover {
+  color: var(--color-primary);
+}
+
+.category-table .sort-arrow {
+  font-size: 0.75rem;
+  line-height: 1;
+}
+
+.category-table .sort-inactive {
+  opacity: 0.35;
 }
 
 /* Dynamic Tab Bar for Mobile Navigation */

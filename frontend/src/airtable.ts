@@ -299,14 +299,14 @@ export async function syncWithAirtable(): Promise<{ added: number; updated: numb
   return { added, updated, deleted, pushed, tagCategoriesSynced, tagCategoriesError };
 }
 
-// Fetch all tag category mappings from kids-theater-master table
+// Fetch all tag category mappings from tag_master table
 export async function fetchTagCategories(): Promise<TagCategory[]> {
   const config = getConfig();
   if (!config) throw new Error('Airtable is not configured');
 
   const token = config.token;
   const baseId = localStorage.getItem('yt_airtable_master_base_id') || 'appREDACTED_MASTER';
-  const tableName = localStorage.getItem('yt_airtable_master_table_name') || 'kids-theater-master';
+  const tableName = localStorage.getItem('yt_airtable_master_table_name') || 'tag_master';
 
   let records: any[] = [];
   let offset = '';
@@ -376,7 +376,7 @@ export async function pushLocalTagsToAirtable(): Promise<{ checked: number; adde
   const config = getConfig()!;
   const token = config.token;
   const baseId = localStorage.getItem('yt_airtable_master_base_id') || 'appREDACTED_MASTER';
-  const tableName = localStorage.getItem('yt_airtable_master_table_name') || 'kids-theater-master';
+  const tableName = localStorage.getItem('yt_airtable_master_table_name') || 'tag_master';
 
   // 1. Get all distinct tags from local videos
   const videos = await db.videos.toArray();

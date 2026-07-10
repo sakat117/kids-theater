@@ -35,13 +35,53 @@
         <div class="card-title">
             <span>大分類マスタ一覧 ({{len .Categories}})</span>
             <span class="htmx-indicator spinner" id="category-list-indicator"></span>
+            <button class="btn-icon-refresh"
+                    hx-get="/tab/categories"
+                    hx-target="#tab-container-categories"
+                    hx-swap="innerHTML"
+                    hx-indicator="#category-list-indicator"
+                    title="最新の情報に更新">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" style="width: 20px; height: 20px;">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182" />
+                </svg>
+            </button>
         </div>
         
         <table class="category-table">
             <thead>
                 <tr>
-                    <th>タグ名</th>
-                    <th>大分類</th>
+                    <th>
+                        <a href="#" 
+                           class="sort-header"
+                           hx-get="/tab/categories?sortBy=tag&amp;sortOrder={{if eq $.SortBy "tag"}}{{if eq $.SortOrder "asc"}}desc{{else}}asc{{end}}{{else}}asc{{end}}"
+                           hx-target="#tab-container-categories"
+                           hx-swap="innerHTML"
+                           hx-indicator="#category-list-indicator"
+                           onclick="event.preventDefault()">
+                            タグ名
+                            {{if eq $.SortBy "tag"}}
+                                {{if eq $.SortOrder "asc"}}<span class="sort-arrow">▲</span>{{else}}<span class="sort-arrow">▼</span>{{end}}
+                            {{else}}
+                                <span class="sort-arrow sort-inactive">↕</span>
+                            {{end}}
+                        </a>
+                    </th>
+                    <th>
+                        <a href="#"
+                           class="sort-header"
+                           hx-get="/tab/categories?sortBy=category&amp;sortOrder={{if eq $.SortBy "category"}}{{if eq $.SortOrder "asc"}}desc{{else}}asc{{end}}{{else}}asc{{end}}"
+                           hx-target="#tab-container-categories"
+                           hx-swap="innerHTML"
+                           hx-indicator="#category-list-indicator"
+                           onclick="event.preventDefault()">
+                            大分類
+                            {{if eq $.SortBy "category"}}
+                                {{if eq $.SortOrder "asc"}}<span class="sort-arrow">▲</span>{{else}}<span class="sort-arrow">▼</span>{{end}}
+                            {{else}}
+                                <span class="sort-arrow sort-inactive">↕</span>
+                            {{end}}
+                        </a>
+                    </th>
                     <th style="width: 60px;"></th>
                 </tr>
             </thead>
@@ -59,7 +99,7 @@
 </div>
 
 {{define "category-row"}}
-<tr id="category-{{.AirtableRecordID}}">
+<tr id="category-{{.AirtableRecordID | safeCSSID}}">
     <td><span class="tag-badge" style="font-size: 0.85rem;">{{.Tag}}</span></td>
     <td>
         <!-- Inline editing/select with htmx: when changes, patches instantly! -->
@@ -69,21 +109,16 @@
                 hx-target="this"
                 hx-swap="outerHTML"
                 style="padding: 6px 12px; font-size: 0.85rem; height: auto; width: auto; background: rgba(255,255,255,0.05); border-radius: 8px;">
-            {{$isDefault := or (eq .Category "おんがく") (eq .Category "アニメ") (eq .Category "べんきょう") (eq .Category "えいご") (eq .Category "その他")}}
-            {{if and (not $isDefault) (ne .Category "")}}
-                <option value="{{.Category}}" selected>{{.Category}}</option>
+            <option value="" disabled>選択してください</option>
+            {{range .UniqueCategories}}
+                <option value="{{.}}" {{if eq $.Category .}}selected{{end}}>{{.}}</option>
             {{end}}
-            <option value="おんがく" {{if eq .Category "おんがく"}}selected{{end}}>おんがく 🎵</option>
-            <option value="アニメ" {{if eq .Category "アニメ"}}selected{{end}}>アニメ 🎬</option>
-            <option value="べんきょう" {{if eq .Category "べんきょう"}}selected{{end}}>べんきょう ✏️</option>
-            <option value="えいご" {{if eq .Category "えいご"}}selected{{end}}>えいご 🔤</option>
-            <option value="その他" {{if eq .Category "その他"}}selected{{end}}>その他 📦</option>
         </select>
     </td>
     <td style="text-align: right;">
         <button class="btn-icon-delete"
                 hx-delete="/categories/{{.AirtableRecordID}}"
-                hx-target="#category-{{.AirtableRecordID}}"
+                hx-target="closest tr"
                 hx-swap="delete"
                 hx-confirm="本当にこの設定を削除しますか？"
                 title="削除">

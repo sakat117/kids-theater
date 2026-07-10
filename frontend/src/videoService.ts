@@ -6,6 +6,12 @@ import {
   deleteAirtableRecord,
   findAirtableRecordIdByVideoId
 } from './airtable';
+import {
+  isBQEnabled,
+  createVideo as bqCreateVideo,
+  updateVideo as bqUpdateVideo,
+  deleteVideo as bqDeleteVideo,
+} from './bigquery';
 
 export const DEFAULT_VIDEOS: Video[] = [
   { id: 'jNQXAC9IVRw', title: 'Me at the zoo', tags: ['サンプル'], createdAt: Date.now() }
@@ -61,16 +67,7 @@ export async function getTagCategories() {
 }
 
 /**
- * Extract YouTube 11-character video ID from a URL or return the original ID.
- */
-export function extractVideoId(url: string): string {
-  const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
-  const match = url.match(regExp);
-  return (match && match[2].length === 11) ? match[2] : url;
-}
-
-/**
- * Add a new video to local IndexedDB and sync with Airtable if enabled.
+ * Add a new video to local IndexedDB and sync with remote if enabled.
  */
 export async function addVideo(videoId: string, titleVal: string, tags: string[]): Promise<Video> {
   const videoData: Video = {
@@ -80,7 +77,13 @@ export async function addVideo(videoId: string, titleVal: string, tags: string[]
     createdAt: Date.now()
   };
 
-  if (isAirtableEnabled()) {
+  if (isBQEnabled()) {
+    try {
+      await bqCreateVideo(videoData);
+    } catch (e) {
+      console.error('Failed to upload video to BigQuery:', e);
+    }
+  } else if (isAirtableEnabled()) {
     try {
       const airtableRecordId = await createAirtableRecord(videoData);
       videoData.airtableRecordId = airtableRecordId;
@@ -94,11 +97,18 @@ export async function addVideo(videoId: string, titleVal: string, tags: string[]
 }
 
 /**
- * Delete a video from IndexedDB and sync delete with Airtable if enabled.
+ * Delete a video from IndexedDB and sync delete with remote if enabled.
  */
 export async function deleteVideo(id: string): Promise<void> {
   const video = await db.videos.get(id);
-  if (video && isAirtableEnabled()) {
+
+  if (isBQEnabled()) {
+    try {
+      await bqDeleteVideo(id);
+    } catch (e) {
+      console.error('Failed to delete video from BigQuery:', e);
+    }
+  } else if (video && isAirtableEnabled()) {
     let airtableRecordId = video.airtableRecordId;
     if (!airtableRecordId) {
       airtableRecordId = await findAirtableRecordIdByVideoId(id) || undefined;
@@ -116,39 +126,53 @@ export async function deleteVideo(id: string): Promise<void> {
 }
 
 /**
- * Update video title and tags in IndexedDB and Airtable if enabled.
+ * Update video title and tags in IndexedDB and remote if enabled.
  */
 export async function updateVideo(id: string, newTitle: string, newTags: string[]): Promise<void> {
-  const video = await db.videos.get(id);
-  let updatedAirtableRecordId: string | undefined = video?.airtableRecordId;
+  if (isBQEnabled()) {
+    try {
+      await bqUpdateVideo(id, newTitle, newTags);
+    } catch (e) {
+      console.error('Failed to update video in BigQuery:', e);
+    }
+  } else {
+    const video = await db.videos.get(id);
+    let updatedAirtableRecordId: string | undefined = video?.airtableRecordId;
 
-  if (video && isAirtableEnabled()) {
-    if (!updatedAirtableRecordId) {
-      updatedAirtableRecordId = await findAirtableRecordIdByVideoId(id) || undefined;
-    }
-    if (updatedAirtableRecordId) {
-      try {
-        await updateAirtableRecord(updatedAirtableRecordId, { title: newTitle, tags: newTags });
-      } catch (ae) {
-        console.error('Failed to update video in Airtable:', ae);
+    if (video && isAirtableEnabled()) {
+      if (!updatedAirtableRecordId) {
+        updatedAirtableRecordId = await findAirtableRecordIdByVideoId(id) || undefined;
       }
-    } else {
-      try {
-        updatedAirtableRecordId = await createAirtableRecord({
-          id,
-          title: newTitle,
-          tags: newTags,
-          createdAt: video.createdAt
-        });
-      } catch (ae) {
-        console.error('Failed to create edited video on Airtable:', ae);
+      if (updatedAirtableRecordId) {
+        try {
+          await updateAirtableRecord(updatedAirtableRecordId, { title: newTitle, tags: newTags });
+        } catch (ae) {
+          console.error('Failed to update video in Airtable:', ae);
+        }
+      } else {
+        try {
+          updatedAirtableRecordId = await createAirtableRecord({
+            id,
+            title: newTitle,
+            tags: newTags,
+            createdAt: Date.now()
+          });
+        } catch (ae) {
+          console.error('Failed to create edited video on Airtable:', ae);
+        }
       }
     }
+
+    await db.videos.update(id, {
+      title: newTitle,
+      tags: newTags,
+      ...(updatedAirtableRecordId ? { airtableRecordId: updatedAirtableRecordId } : {})
+    });
+    return;
   }
 
   await db.videos.update(id, {
     title: newTitle,
-    tags: newTags,
-    ...(updatedAirtableRecordId ? { airtableRecordId: updatedAirtableRecordId } : {})
+    tags: newTags
   });
 }

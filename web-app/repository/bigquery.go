@@ -12,24 +12,36 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"golang.org/x/oauth2/google"
 )
 
 // BigQueryRepository implements Repository interface using BigQuery REST API.
-// Uses `gcloud auth print-access-token` for authentication (no ADC required).
 type BigQueryRepository struct {
 	projectID  string
 	datasetID  string
 	client     *http.Client
 	token      string
 	tokenExpAt time.Time
+	keyFile    string
 }
 
 // NewBigQueryRepository initializes a new BigQuery REST repository.
-func NewBigQueryRepository(ctx context.Context, projectID, datasetID string, _ string) (*BigQueryRepository, error) {
+func NewBigQueryRepository(ctx context.Context, projectID, datasetID string, keyFile string) (*BigQueryRepository, error) {
+	// Auto-detect key file if not specified
+	if keyFile == "" {
+		if _, err := os.Stat("gcp-bq-key.json"); err == nil {
+			keyFile = "gcp-bq-key.json"
+		} else if f := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); f != "" {
+			keyFile = f
+		}
+	}
+
 	return &BigQueryRepository{
 		projectID: projectID,
 		datasetID: datasetID,
 		client:    &http.Client{Timeout: 15 * time.Second},
+		keyFile:   keyFile,
 	}, nil
 }
 
@@ -39,38 +51,95 @@ func (r *BigQueryRepository) Close() error {
 }
 
 // getAccessToken obtains an OAuth2 token with caching.
-// Priority: cached token (if not expired) > GOOGLE_ACCESS_TOKEN env > GCP metadata server > gcloud CLI.
+// Priority: cached token > GOOGLE_ACCESS_TOKEN env > service account key file > ADC > metadata server > gcloud CLI.
 func (r *BigQueryRepository) getAccessToken(ctx context.Context) (string, error) {
 	// 1. Return cached token if still valid (expire 5 min early)
 	if r.token != "" && time.Now().Before(r.tokenExpAt) {
 		return r.token, nil
 	}
 
-	// 2. Check explicit env var first
+	// 2. Check explicit env var
 	if token := getenv("GOOGLE_ACCESS_TOKEN", ""); token != "" {
 		r.token = token
 		r.tokenExpAt = time.Now().Add(50 * time.Minute)
 		return token, nil
 	}
 
-	// 3. Try GCP metadata server (works on Cloud Run, GCE, GAE)
+	// 3. Try service account key file (gcp-bq-key.json or BQ_CREDENTIALS_PATH)
+	if token, err := r.keyFileToken(ctx); err == nil {
+		r.token = token
+		r.tokenExpAt = time.Now().Add(50 * time.Minute)
+		return token, nil
+	}
+
+	// 4. Try ADC (gcloud auth application-default login)
+	if token, err := r.adcToken(ctx); err == nil {
+		r.token = token
+		r.tokenExpAt = time.Now().Add(50 * time.Minute)
+		return token, nil
+	}
+
+	// 5. Try GCP metadata server (Cloud Run, GCE, GAE)
 	if token, err := r.metadataToken(ctx); err == nil {
 		r.token = token
 		r.tokenExpAt = time.Now().Add(50 * time.Minute)
 		return token, nil
 	}
 
-	// 4. Fallback: gcloud CLI (local dev only)
-	cmd := exec.CommandContext(ctx, "gcloud", "auth", "print-access-token")
-	out, err := cmd.Output()
-	if err == nil {
-		token := strings.TrimSpace(string(out))
+	// 6. Fallback: gcloud CLI
+	if token, err := r.gcloudToken(ctx); err == nil {
 		r.token = token
 		r.tokenExpAt = time.Now().Add(50 * time.Minute)
 		return token, nil
 	}
 
-	return "", fmt.Errorf("no credentials: set GOOGLE_ACCESS_TOKEN or deploy to GCP")
+	return "", fmt.Errorf("no valid credentials: set GOOGLE_ACCESS_TOKEN, place key file at gcp-bq-key.json, or run 'gcloud auth application-default login'")
+}
+
+func (r *BigQueryRepository) keyFileToken(ctx context.Context) (string, error) {
+	if r.keyFile == "" {
+		return "", fmt.Errorf("no key file path")
+	}
+
+	keyJSON, err := os.ReadFile(r.keyFile)
+	if err != nil {
+		return "", fmt.Errorf("read key file: %w", err)
+	}
+	if len(keyJSON) == 0 {
+		return "", fmt.Errorf("key file %s is empty", r.keyFile)
+	}
+
+	cfg, err := google.JWTConfigFromJSON(keyJSON, "https://www.googleapis.com/auth/bigquery")
+	if err != nil {
+		return "", fmt.Errorf("parse key file: %w", err)
+	}
+
+	token, err := cfg.TokenSource(ctx).Token()
+	if err != nil {
+		return "", fmt.Errorf("get token from service account: %w", err)
+	}
+	return token.AccessToken, nil
+}
+
+func (r *BigQueryRepository) gcloudToken(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, "gcloud", "auth", "print-access-token")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("gcloud: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func (r *BigQueryRepository) adcToken(ctx context.Context) (string, error) {
+	creds, err := google.FindDefaultCredentials(ctx, "https://www.googleapis.com/auth/bigquery")
+	if err != nil {
+		return "", fmt.Errorf("adc: %w", err)
+	}
+	token, err := creds.TokenSource.Token()
+	if err != nil {
+		return "", fmt.Errorf("adc token: %w", err)
+	}
+	return token.AccessToken, nil
 }
 
 func (r *BigQueryRepository) metadataToken(ctx context.Context) (string, error) {
@@ -370,10 +439,12 @@ func (r *BigQueryRepository) GetTagCategories(ctx context.Context) ([]TagCategor
 	return categories, nil
 }
 
-// AddTagCategory creates a new tag-category mapping using DML.
+// AddTagCategory creates a new tag-category mapping using MERGE (idempotent).
 func (r *BigQueryRepository) AddTagCategory(ctx context.Context, tc TagCategory) (string, error) {
 	query := fmt.Sprintf(
-		"INSERT INTO `%s.%s.tag_categories` (tag, category) VALUES ('%s', '%s')",
+		"MERGE `%s.%s.tag_categories` t USING (SELECT '%s' AS tag, '%s' AS category) s ON t.tag = s.tag "+
+			"WHEN MATCHED THEN UPDATE SET category = s.category "+
+			"WHEN NOT MATCHED THEN INSERT (tag, category) VALUES (s.tag, s.category)",
 		r.projectID, r.datasetID,
 		strings.ReplaceAll(tc.Tag, "'", "\\'"),
 		strings.ReplaceAll(tc.Category, "'", "\\'"),

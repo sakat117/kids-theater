@@ -12,11 +12,13 @@ import {
   migrateAndSeedDb,
   getVideos,
   getTagCategories,
-  extractVideoId,
   addVideo,
   deleteVideo,
   updateVideo
 } from './videoService';
+import { extractVideoId } from './utils/youtube';
+import { parseTags } from './utils/tagParser';
+import { escapeHtml } from './utils/html';
 
 export {};
 
@@ -579,10 +581,7 @@ async function handleAddVideo(): Promise<void> {
   if (videoTagsInput) {
     const tagsVal = videoTagsInput.value.trim();
     if (tagsVal) {
-      tags = tagsVal
-        .split(/[,，、]+/)
-        .map(t => t.trim())
-        .filter(t => t.length > 0);
+      tags = parseTags(tagsVal);
     }
   }
 
@@ -613,10 +612,7 @@ async function handleDeleteVideo(id: string): Promise<void> {
 }
 
 async function saveVideoData(id: string, newTitle: string, tagsRawString: string): Promise<void> {
-  const newTags = tagsRawString
-    .split(/[,，、]+/)
-    .map(t => t.trim())
-    .filter(t => t.length > 0);
+  const newTags = parseTags(tagsRawString);
 
   if (!newTitle.trim()) {
     alert('タイトルを入力してください。');
@@ -811,10 +807,7 @@ async function saveVideoEdit(): Promise<void> {
     return;
   }
   
-  const newTags = tagsVal
-    .split(/[,，、]+/)
-    .map(t => t.trim())
-    .filter(t => t.length > 0);
+  const newTags = parseTags(tagsVal);
     
   try {
     await updateVideo(editingVideoForModal.id, newTitle, newTags);
@@ -828,15 +821,7 @@ async function saveVideoEdit(): Promise<void> {
   }
 }
 
-// Utils
-function escapeHtml(unsafe: string): string {
-  return unsafe
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
+// (escapeHtml moved to utils/html.ts)
 
 // Event Bindings
 document.getElementById('open-pin-btn')?.addEventListener('pointerdown', (e) => {
