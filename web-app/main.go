@@ -267,6 +267,9 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 
 // GET /tab/videos - Fetches and renders videos.html tab content
 func handleTabVideos(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("refresh") == "true" {
+		htmlCache.DeletePrefix("html:tab:videos")
+	}
 	html := renderTabVideos(r.Context())
 	w.Header().Set("Content-Type", "text/html")
 	w.Write([]byte(html))
@@ -332,6 +335,10 @@ func renderTabVideos(ctx context.Context) string {
 
 // GET /tab/categories?sortBy=tag&sortOrder=asc - Fetches and renders categories.html tab content
 func handleTabCategories(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("refresh") == "true" {
+		htmlCache.DeletePrefix("html:tab:categories")
+		invalidateCategories()
+	}
 	sortBy := r.URL.Query().Get("sortBy")
 	sortOrder := r.URL.Query().Get("sortOrder")
 	html := renderTabCategories(r.Context(), sortBy, sortOrder)

@@ -41,7 +41,7 @@
             <span>登録済みの動画 ({{len .Videos}})</span>
             <span class="htmx-indicator spinner" id="list-indicator"></span>
             <button class="btn-icon-refresh"
-                    hx-get="/tab/videos"
+                    hx-get="/tab/videos?refresh=true"
                     hx-target="#tab-container-videos"
                     hx-swap="innerHTML"
                     hx-indicator="#list-indicator"

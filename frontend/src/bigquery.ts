@@ -159,20 +159,20 @@ export async function syncWithBQ(): Promise<SyncResult> {
     }
   }
 
-  // 4b. Remove local videos that are not in BQ
-  for (const local of localVideos) {
-    if (!bqVideoMap.has(local.id)) {
-      await db.videos.delete(local.id);
-      deleted++;
-    }
-  }
-
-  // 4c. Push local videos not in BQ
+  // 4b. Push local-only videos to BQ (do this before deletion so we don't delete what we just pushed)
   for (const local of localVideos) {
     if (!bqVideoMap.has(local.id)) {
       await createVideo(local);
       pushed++;
       bqVideoMap.set(local.id, local);
+    }
+  }
+
+  // 4c. Remove local videos that were deleted from BQ (only those not pushed above)
+  for (const local of localVideos) {
+    if (!bqVideoMap.has(local.id)) {
+      await db.videos.delete(local.id);
+      deleted++;
     }
   }
 
@@ -183,11 +183,13 @@ export async function syncWithBQ(): Promise<SyncResult> {
     await db.tagCategories.bulkPut(bqTagCategories);
   }
 
-  // 5b. Push local tag categories not in BQ
+  // 5b. Push local tag categories not in BQ and add them back to local
   for (const local of localTagCategories) {
     if (!bqTagCatMap.has(local.tag)) {
       try {
         await createTagCategory(local);
+        await db.tagCategories.put(local);
+        pushed++;
       } catch (e) {
         console.warn('Failed to push tag category to BQ:', local.tag, e);
       }

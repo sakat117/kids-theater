@@ -36,7 +36,7 @@
             <span>大分類マスタ一覧 ({{len .Categories}})</span>
             <span class="htmx-indicator spinner" id="category-list-indicator"></span>
             <button class="btn-icon-refresh"
-                    hx-get="/tab/categories"
+                    hx-get="/tab/categories?refresh=true"
                     hx-target="#tab-container-categories"
                     hx-swap="innerHTML"
                     hx-indicator="#category-list-indicator"
