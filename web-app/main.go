@@ -608,6 +608,7 @@ func handleAddCategory(w http.ResponseWriter, r *http.Request) {
 	tc.AirtableRecordID = recordID
 
 	addCategoryToCache(tc)
+	htmlCache.DeletePrefix("html:tab:categories")
 
 	// Collect unique categories from in-memory cache
 	categories := getCategories()
@@ -667,6 +668,7 @@ func handlePatchCategory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updateCategoryInCache(recordID, category)
+	htmlCache.DeletePrefix("html:tab:categories")
 
 	// Return just the updated select dropdown to replace the old one
 	w.Header().Set("Content-Type", "text/html")
@@ -743,6 +745,7 @@ func handleAddTag(w http.ResponseWriter, r *http.Request) {
 	}
 
 	addCategoryToCache(tc)
+	htmlCache.DeletePrefix("html:tab:categories")
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"tag": tag, "status": "added"})
@@ -771,6 +774,7 @@ func handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	deleteCategoryFromCache(recordID)
+	htmlCache.DeletePrefix("html:tab:categories")
 
 	w.WriteHeader(http.StatusOK)
 }

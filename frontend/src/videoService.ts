@@ -78,18 +78,10 @@ export async function addVideo(videoId: string, titleVal: string, tags: string[]
   };
 
   if (isBQEnabled()) {
-    try {
-      await bqCreateVideo(videoData);
-    } catch (e) {
-      console.error('Failed to upload video to BigQuery:', e);
-    }
+    await bqCreateVideo(videoData);
   } else if (isAirtableEnabled()) {
-    try {
-      const airtableRecordId = await createAirtableRecord(videoData);
-      videoData.airtableRecordId = airtableRecordId;
-    } catch (ae) {
-      console.error('Failed to upload newly added video to Airtable:', ae);
-    }
+    const airtableRecordId = await createAirtableRecord(videoData);
+    videoData.airtableRecordId = airtableRecordId;
   }
 
   await db.videos.put(videoData);
@@ -103,22 +95,14 @@ export async function deleteVideo(id: string): Promise<void> {
   const video = await db.videos.get(id);
 
   if (isBQEnabled()) {
-    try {
-      await bqDeleteVideo(id);
-    } catch (e) {
-      console.error('Failed to delete video from BigQuery:', e);
-    }
+    await bqDeleteVideo(id);
   } else if (video && isAirtableEnabled()) {
     let airtableRecordId = video.airtableRecordId;
     if (!airtableRecordId) {
       airtableRecordId = await findAirtableRecordIdByVideoId(id) || undefined;
     }
     if (airtableRecordId) {
-      try {
-        await deleteAirtableRecord(airtableRecordId);
-      } catch (ae) {
-        console.error('Failed to delete video from Airtable:', ae);
-      }
+      await deleteAirtableRecord(airtableRecordId);
     }
   }
 
@@ -130,11 +114,7 @@ export async function deleteVideo(id: string): Promise<void> {
  */
 export async function updateVideo(id: string, newTitle: string, newTags: string[]): Promise<void> {
   if (isBQEnabled()) {
-    try {
-      await bqUpdateVideo(id, newTitle, newTags);
-    } catch (e) {
-      console.error('Failed to update video in BigQuery:', e);
-    }
+    await bqUpdateVideo(id, newTitle, newTags);
   } else {
     const video = await db.videos.get(id);
     let updatedAirtableRecordId: string | undefined = video?.airtableRecordId;
@@ -144,22 +124,14 @@ export async function updateVideo(id: string, newTitle: string, newTags: string[
         updatedAirtableRecordId = await findAirtableRecordIdByVideoId(id) || undefined;
       }
       if (updatedAirtableRecordId) {
-        try {
-          await updateAirtableRecord(updatedAirtableRecordId, { title: newTitle, tags: newTags });
-        } catch (ae) {
-          console.error('Failed to update video in Airtable:', ae);
-        }
+        await updateAirtableRecord(updatedAirtableRecordId, { title: newTitle, tags: newTags });
       } else {
-        try {
-          updatedAirtableRecordId = await createAirtableRecord({
-            id,
-            title: newTitle,
-            tags: newTags,
-            createdAt: Date.now()
-          });
-        } catch (ae) {
-          console.error('Failed to create edited video on Airtable:', ae);
-        }
+        updatedAirtableRecordId = await createAirtableRecord({
+          id,
+          title: newTitle,
+          tags: newTags,
+          createdAt: Date.now()
+        });
       }
     }
 

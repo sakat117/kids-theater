@@ -223,14 +223,20 @@ func (r *BigQueryRepository) doREST(ctx context.Context, method, path string, bo
 // ---------------------------------------------------------------------------
 
 type queryRequest struct {
-	Query           string `json:"query"`
-	UseLegacySQL    bool   `json:"useLegacySql"`
-	ParameterMode   string `json:"parameterMode"`
+	Query         string `json:"query"`
+	UseLegacySQL  bool   `json:"useLegacySql"`
+	ParameterMode string `json:"parameterMode"`
+	MaxResults    int    `json:"maxResults,omitempty"`
+	TimeoutMs     int    `json:"timeoutMs,omitempty"`
 }
 
 type queryResponse struct {
-	Kind     string `json:"kind"`
-	Schema   *struct {
+	Kind         string `json:"kind"`
+	JobComplete  bool   `json:"jobComplete"`
+	JobReference *struct {
+		JobID string `json:"jobId"`
+	} `json:"jobReference,omitempty"`
+	Schema *struct {
 		Fields []struct {
 			Name string `json:"name"`
 			Type string `json:"type"`
@@ -249,11 +255,19 @@ type queryResponse struct {
 	} `json:"errors,omitempty"`
 }
 
+// queryMaxResults caps rows per page. BigQuery paginates the remainder via pageToken.
+const queryMaxResults = 10000
+
+// queryTimeoutMs bounds how long BigQuery buffers a job before returning control.
+const queryTimeoutMs = 30000
+
 func (r *BigQueryRepository) runQuery(ctx context.Context, query string) (*queryResponse, error) {
 	req := queryRequest{
 		Query:         query,
 		UseLegacySQL:  false,
 		ParameterMode: "NAMED",
+		MaxResults:    queryMaxResults,
+		TimeoutMs:     queryTimeoutMs,
 	}
 
 	body, err := r.doREST(ctx, "POST", "/queries", req)
@@ -267,6 +281,57 @@ func (r *BigQueryRepository) runQuery(ctx context.Context, query string) (*query
 	}
 	if len(resp.Errors) > 0 {
 		return nil, fmt.Errorf("query error: %s", resp.Errors[0].Message)
+	}
+
+	jobID := ""
+	if resp.JobReference != nil {
+		jobID = resp.JobReference.JobID
+	}
+	if jobID == "" {
+		return &resp, nil
+	}
+
+	// Poll until the job reports completion so callers never see a partial result.
+	for !resp.JobComplete {
+		next, err := r.getQueryResults(ctx, jobID, "")
+		if err != nil {
+			return nil, err
+		}
+		if len(next.Errors) > 0 {
+			return nil, fmt.Errorf("query error: %s", next.Errors[0].Message)
+		}
+		resp = *next
+	}
+
+	// Collect remaining pages so the full result set is returned.
+	allRows := resp.Rows
+	for resp.PageToken != "" {
+		next, err := r.getQueryResults(ctx, jobID, resp.PageToken)
+		if err != nil {
+			return nil, err
+		}
+		allRows = append(allRows, next.Rows...)
+		resp.PageToken = next.PageToken
+	}
+	resp.Rows = allRows
+	return &resp, nil
+}
+
+// getQueryResults fetches a page of results for an already-started query job.
+func (r *BigQueryRepository) getQueryResults(ctx context.Context, jobID, pageToken string) (*queryResponse, error) {
+	path := fmt.Sprintf("/queries/%s?maxResults=%d&timeoutMs=%d", jobID, queryMaxResults, queryTimeoutMs)
+	if pageToken != "" {
+		path += "&pageToken=" + pageToken
+	}
+
+	body, err := r.doREST(ctx, "GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp queryResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("parse query results: %w", err)
 	}
 	return &resp, nil
 }
