@@ -106,33 +106,34 @@ initDb().catch(err => console.error('Database initialization failed:', err));
 
 // Sync Trigger Helper (works with both BQ and Airtable)
 async function triggerSync(): Promise<any> {
-  if (!headerSyncBtn) return;
   const bqEnabled = isBQEnabled();
   const airtableEnabled = isAirtableEnabled();
   if (!bqEnabled && !airtableEnabled) return;
 
-  headerSyncBtn.classList.add('syncing');
-  headerSyncBtn.title = '同期中...';
+  if (headerSyncBtn) {
+    headerSyncBtn.classList.add('syncing');
+    headerSyncBtn.title = '同期中...';
+  }
   try {
     if (bqEnabled) {
       const res = await syncWithBQ();
       const nowStr = new Date().toLocaleTimeString();
-      headerSyncBtn.title = `同期完了 (${nowStr})`;
+      if (headerSyncBtn) headerSyncBtn.title = `同期完了 (${nowStr})`;
       await loadVideos();
       return res;
     } else {
       const res = await syncWithAirtable();
       const nowStr = new Date().toLocaleTimeString();
-      headerSyncBtn.title = `同期完了 (${nowStr})`;
+      if (headerSyncBtn) headerSyncBtn.title = `同期完了 (${nowStr})`;
       await loadVideos();
       return res;
     }
   } catch (err) {
     console.error('Sync failed:', err);
-    headerSyncBtn.title = '同期失敗';
+    if (headerSyncBtn) headerSyncBtn.title = '同期失敗';
     throw err;
   } finally {
-    headerSyncBtn.classList.remove('syncing');
+    if (headerSyncBtn) headerSyncBtn.classList.remove('syncing');
   }
 }
 
@@ -140,6 +141,15 @@ async function triggerSync(): Promise<any> {
 async function initDb(): Promise<void> {
   await migrateAndSeedDb();
   await loadVideos();
+
+  // Automatically pull the latest data from the remote database on startup
+  if (isBQEnabled() || isAirtableEnabled()) {
+    try {
+      await triggerSync();
+    } catch (err) {
+      console.error('Startup sync failed:', err);
+    }
+  }
 }
 
 // Load tag categories mapping from IndexedDB
