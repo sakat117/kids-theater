@@ -69,6 +69,11 @@ go build -o kids-theater
 ~/go/bin/wails3 dev
 ```
 
+### ⑥ 補足: 動画の自動再生について (Linux / 重要)
+Wails v3 は Linux (WebKitGTK) 向けの自動再生設定を公開していないため、既定では動画カードをクリックしても自動再生されません（Tauri/wry は既定で有効なため、移行後に気づきやすい差異です）。
+本アプリは `autoplay_linux.go` / `autoplay_linux_gtk3.go` でネイティブ WebView に autoplay ポリシーを適用して解決しています。
+これらのファイルと `main.go` の `enableAutoplay` 呼び出し、および起動 URL の `about:blank` は自動再生に必須です。**リファクタリング時も削除しないでください**（詳細は `GEMINI.md` を参照）。
+
 ---
 
 ## 4. 主要機能

@@ -30,6 +30,9 @@ AI assistant MUST adhere to the following tree structure for all operations:
 ```
 /
 ├── main.go               # Wails v3 entry point + BigQuery API routes
+├── autoplay_linux.go         # [DO NOT DELETE] WebKitGTK autoplay fix (GTK4, default build)
+├── autoplay_linux_gtk3.go    # [DO NOT DELETE] WebKitGTK autoplay fix (GTK3, `-tags gtk3` build)
+├── autoplay_stub.go          # [DO NOT DELETE] No-op stub so Windows/macOS stay unchanged
 ├── README.md             # Project documentation (human-facing)
 ├── kids-theater          # Compiled binary output
 ├── scripts/
@@ -76,6 +79,26 @@ Always compile and sync frontend changes to backend using the provided `Makefile
 
 ---
 
+## 🔊 YouTube Autoplay on Linux (⚠️ DO NOT REMOVE)
+
+WebKitGTK blocks audible autoplay without a user gesture by default. Tauri/wry enabled
+it automatically (`WebsitePolicies(autoplay=ALLOW)`), which is why autoplay worked
+before the migration to Wails. **Wails v3 does not expose this setting on Linux**, so
+`autoplay_linux.go` / `autoplay_linux_gtk3.go` locate the native `WebKitWebView` and
+apply the same policy on the `decide-policy` signal.
+
+- The policy only takes effect if it is applied to the **main frame** navigation.
+  Therefore `main.go` opens the window at `about:blank` and navigates to the real URL
+  *after* the hook is installed (`enableAutoplay`). Do not "simplify" this back to a
+  direct `URL` in `WebviewWindowOptions`.
+- `autoplay_stub.go` keeps Windows/macOS behaviour identical to before. It is
+  intentional, not dead code.
+- Do not replace this with muted autoplay: in WebKitGTK, unmuting pauses playback.
+- If a future Wails release adds a Linux autoplay option, delete these three files and
+  the `go enableAutoplay(...)` call in `main.go`, then use the official option instead.
+
+---
+
 ## ⚠️ AI Mandatory Guidelines
 
 1. **Wails v3 Awareness**:
@@ -100,3 +123,5 @@ Always compile and sync frontend changes to backend using the provided `Makefile
    - `POST /api/tag-categories` - Create tag category
    - `PUT /api/tag-categories/{tag}` - Update category
    - `DELETE /api/tag-categories/{tag}` - Delete tag category
+7. **Never Remove the Autoplay Workaround**:
+   - `autoplay_linux.go`, `autoplay_linux_gtk3.go`, `autoplay_stub.go` and the `about:blank` start URL in `main.go` are deliberate. See "YouTube Autoplay on Linux" above before touching them.

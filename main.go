@@ -66,13 +66,25 @@ func main() {
 	})
 
 	// メインウィンドウの作成と設定
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
+	appURL := fmt.Sprintf("http://localhost:%d/", port) // ローカルサーバーのURLを指定
+	startURL := appURL
+	if autoplayLateNavigation {
+		// WebKitGTK ではページ読み込み前に autoplay ポリシーを設定する必要がある
+		// ため、いったん空ページで起動し enableAutoplay 内で実際の URL を読み込む
+		startURL = "about:blank"
+	}
+
+	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:      "キッズシアター",
 		Width:      1280,
 		Height:     720,
-		URL:        fmt.Sprintf("http://localhost:%d/", port), // ローカルサーバーのURLを指定
+		URL:        startURL,
 		StartState: application.WindowStateMaximised,
 	})
+
+	// WebKitGTK は既定で自動再生をブロックするため、動画クリック時に
+	// 自動再生できるようネイティブ WebView に autoplay を許可させる
+	go enableAutoplay(window, appURL)
 
 	// アプリケーションの実行
 	if err := app.Run(); err != nil {
