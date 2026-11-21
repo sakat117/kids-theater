@@ -59,3 +59,6 @@ gcp-bq-key.json
 # Python bytecode
 __pycache__/
 *.pyc
+
+# stray built binary at repo root
+ingest-security-logs
