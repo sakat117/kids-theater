@@ -18,6 +18,7 @@ import (
 )
 
 // www ディレクトリの静的アセットをGoバイナリに埋め込む
+//
 //go:embed www
 var assets embed.FS
 
@@ -27,10 +28,10 @@ func main() {
 		log.Fatalf("failed to create sub filesystem: %v", err)
 	}
 
-	// BigQuery repository for API endpoints
-	bqRepo, err := initBigQuery()
+	// Repository for API endpoints (Firestore by default, BigQuery selectable)
+	repo, err := initRepo()
 	if err != nil {
-		log.Printf("BigQuery not available, API endpoints disabled: %v", err)
+		log.Printf("Database not available, API endpoints disabled: %v", err)
 	}
 
 	// 固定ポート 18080 を優先してローカルHTTPサーバーを起動
@@ -48,9 +49,9 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/", http.FileServer(http.FS(subFS)))
 
-	// BigQuery API routes
-	if bqRepo != nil {
-		registerAPIRoutes(mux, bqRepo)
+	// Database API routes
+	if repo != nil {
+		registerAPIRoutes(mux, repo)
 	}
 
 	// バックグラウンドでサーバーを起動
@@ -93,26 +94,53 @@ func main() {
 }
 
 const (
-	defaultBQProject = "your-gcp-project-id"
-	defaultBQDataset = "kids_theater"
+	defaultFirestoreProject = "your-gcp-project-id"
+	defaultBQProject        = "your-gcp-project-id"
+	defaultBQDataset        = "kids_theater"
 )
 
-func initBigQuery() (*repository.BigQueryRepository, error) {
-	projectID := os.Getenv("BQ_PROJECT_ID")
-	if projectID == "" {
-		projectID = defaultBQProject
-	}
-	datasetID := os.Getenv("BQ_DATASET_ID")
-	if datasetID == "" {
-		datasetID = defaultBQDataset
-	}
-	credentialsPath := os.Getenv("BQ_CREDENTIALS_PATH")
-
+func initRepo() (repository.Repository, error) {
 	ctx := context.Background()
-	return repository.NewBigQueryRepository(ctx, projectID, datasetID, credentialsPath)
+
+	backend := os.Getenv("BACKEND")
+	if backend == "" {
+		backend = "firestore"
+	}
+
+	switch backend {
+	case "firestore":
+		projectID := os.Getenv("FIRESTORE_PROJECT_ID")
+		if projectID == "" {
+			projectID = defaultFirestoreProject
+		}
+		fsRepo, err := repository.NewFirestoreRepository(ctx, projectID)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("Connected to Firestore: %s", projectID)
+		return fsRepo, nil
+	case "bigquery":
+		projectID := os.Getenv("BQ_PROJECT_ID")
+		if projectID == "" {
+			projectID = defaultBQProject
+		}
+		datasetID := os.Getenv("BQ_DATASET_ID")
+		if datasetID == "" {
+			datasetID = defaultBQDataset
+		}
+		credentialsPath := os.Getenv("BQ_CREDENTIALS_PATH")
+		bqRepo, err := repository.NewBigQueryRepository(ctx, projectID, datasetID, credentialsPath)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("Connected to BigQuery: %s.%s", projectID, datasetID)
+		return bqRepo, nil
+	default:
+		return nil, fmt.Errorf("unknown BACKEND: %s (expected 'firestore' or 'bigquery')", backend)
+	}
 }
 
-func registerAPIRoutes(mux *http.ServeMux, repo *repository.BigQueryRepository) {
+func registerAPIRoutes(mux *http.ServeMux, repo repository.Repository) {
 	mux.HandleFunc("GET /api/videos", handleAPIGetVideos(repo))
 	mux.HandleFunc("POST /api/videos", handleAPICreateVideo(repo))
 	mux.HandleFunc("PUT /api/videos/{id}", handleAPIUpdateVideo(repo))
@@ -126,7 +154,7 @@ func registerAPIRoutes(mux *http.ServeMux, repo *repository.BigQueryRepository) 
 
 // ---- API Handlers ----
 
-func handleAPIGetVideos(repo *repository.BigQueryRepository) http.HandlerFunc {
+func handleAPIGetVideos(repo repository.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		videos, err := repo.GetVideos(ctx)
@@ -138,7 +166,7 @@ func handleAPIGetVideos(repo *repository.BigQueryRepository) http.HandlerFunc {
 	}
 }
 
-func handleAPICreateVideo(repo *repository.BigQueryRepository) http.HandlerFunc {
+func handleAPICreateVideo(repo repository.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		var v repository.Video
@@ -159,7 +187,7 @@ func handleAPICreateVideo(repo *repository.BigQueryRepository) http.HandlerFunc 
 	}
 }
 
-func handleAPIUpdateVideo(repo *repository.BigQueryRepository) http.HandlerFunc {
+func handleAPIUpdateVideo(repo repository.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		videoID := r.PathValue("id")
@@ -185,7 +213,7 @@ func handleAPIUpdateVideo(repo *repository.BigQueryRepository) http.HandlerFunc 
 	}
 }
 
-func handleAPIDeleteVideo(repo *repository.BigQueryRepository) http.HandlerFunc {
+func handleAPIDeleteVideo(repo repository.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		videoID := r.PathValue("id")
@@ -201,7 +229,7 @@ func handleAPIDeleteVideo(repo *repository.BigQueryRepository) http.HandlerFunc 
 	}
 }
 
-func handleAPIGetTagCategories(repo *repository.BigQueryRepository) http.HandlerFunc {
+func handleAPIGetTagCategories(repo repository.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		categories, err := repo.GetTagCategories(ctx)
@@ -213,7 +241,7 @@ func handleAPIGetTagCategories(repo *repository.BigQueryRepository) http.Handler
 	}
 }
 
-func handleAPICreateTagCategory(repo *repository.BigQueryRepository) http.HandlerFunc {
+func handleAPICreateTagCategory(repo repository.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		var tc repository.TagCategory
@@ -231,7 +259,7 @@ func handleAPICreateTagCategory(repo *repository.BigQueryRepository) http.Handle
 	}
 }
 
-func handleAPIUpdateTagCategory(repo *repository.BigQueryRepository) http.HandlerFunc {
+func handleAPIUpdateTagCategory(repo repository.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		tag := r.PathValue("tag")
@@ -256,7 +284,7 @@ func handleAPIUpdateTagCategory(repo *repository.BigQueryRepository) http.Handle
 	}
 }
 
-func handleAPIDeleteTagCategory(repo *repository.BigQueryRepository) http.HandlerFunc {
+func handleAPIDeleteTagCategory(repo repository.Repository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		tag := r.PathValue("tag")

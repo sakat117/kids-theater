@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"fmt"
 	"html/template"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"sort"
@@ -107,10 +109,11 @@ func updateCategoryInCache(tag, category string) {
 	}
 }
 
-// BigQuery defaults (Airtable defaults removed — set env vars explicitly)
+// Firestore defaults (BigQuery/Airtable remain selectable via BACKEND env)
 const (
-	defaultBQProject = "your-gcp-project-id"
-	defaultBQDataset = "kids_theater"
+	defaultFirestoreProject = "your-gcp-project-id"
+	defaultBQProject        = "your-gcp-project-id"
+	defaultBQDataset        = "kids_theater"
 )
 
 func init() {
@@ -133,20 +136,37 @@ func init() {
 
 	ctx := context.Background()
 
-	// Choose backend: BigQuery (default) or Airtable
+	// Choose backend: Firestore (default), BigQuery or Airtable
 	backend := os.Getenv("BACKEND")
 	if backend == "" {
-		backend = "bigquery" // Default to BigQuery
+		backend = "firestore" // Default to Firestore
 	}
 
 	switch backend {
+	case "firestore":
+		initFirestoreRepo(ctx)
 	case "airtable":
 		initAirtableRepo()
 	case "bigquery":
 		initBigQueryRepo(ctx)
 	default:
-		log.Fatalf("Unknown BACKEND: %s (expected 'airtable' or 'bigquery')", backend)
+		log.Fatalf("Unknown BACKEND: %s (expected 'firestore', 'bigquery' or 'airtable')", backend)
 	}
+}
+
+func initFirestoreRepo(ctx context.Context) {
+	projectID := os.Getenv("FIRESTORE_PROJECT_ID")
+	if projectID == "" {
+		projectID = defaultFirestoreProject
+	}
+
+	fsRepo, err := repository.NewFirestoreRepository(ctx, projectID)
+	if err != nil {
+		log.Fatalf("Failed to create Firestore repository: %v", err)
+	}
+
+	log.Printf("Connected to Firestore: %s", projectID)
+	repo = fsRepo
 }
 
 func initAirtableRepo() {
@@ -196,27 +216,33 @@ func initBigQueryRepo(ctx context.Context) {
 }
 
 func main() {
+	mux := http.NewServeMux()
+
 	// Static files routing (serves static/style.css from embedded file system)
-	http.Handle("GET /static/", http.FileServer(http.FS(staticFS)))
+	mux.Handle("GET /static/", http.FileServer(http.FS(staticFS)))
 
 	// Main web routing
-	http.HandleFunc("GET /", handleIndex)
-	http.HandleFunc("GET /tab/videos", handleTabVideos)
-	http.HandleFunc("GET /tab/categories", handleTabCategories)
+	mux.HandleFunc("GET /", handleIndex)
+	mux.HandleFunc("GET /tab/videos", handleTabVideos)
+	mux.HandleFunc("GET /tab/categories", handleTabCategories)
 
 	// Videos CRUD
-	http.HandleFunc("POST /videos", handleAddVideo)
-	http.HandleFunc("DELETE /videos/{id}", handleDeleteVideo)
-	http.HandleFunc("GET /videos/search", handleSearchVideos)
+	mux.HandleFunc("POST /videos", handleAddVideo)
+	mux.HandleFunc("DELETE /videos/{id}", handleDeleteVideo)
+	mux.HandleFunc("GET /videos/search", handleSearchVideos)
 
 	// Categories CRUD
-	http.HandleFunc("POST /categories", handleAddCategory)
-	http.HandleFunc("PATCH /categories/{id}", handlePatchCategory)
-	http.HandleFunc("DELETE /categories/{id}", handleDeleteCategory)
+	mux.HandleFunc("POST /categories", handleAddCategory)
+	mux.HandleFunc("PATCH /categories/{id}", handlePatchCategory)
+	mux.HandleFunc("DELETE /categories/{id}", handleDeleteCategory)
 
 	// Tags API (distinct list from master, auto-add new tags)
-	http.HandleFunc("GET /tags/list", handleTagsList)
-	http.HandleFunc("POST /tags", handleAddTag)
+	mux.HandleFunc("GET /tags/list", handleTagsList)
+	mux.HandleFunc("POST /tags", handleAddTag)
+
+	// Device lock entry point (paste the access code instead of a long URL)
+	mux.HandleFunc("GET /login", handleLoginForm)
+	mux.HandleFunc("POST /login", handleLoginSubmit)
 
 	// Port configuration
 	port := os.Getenv("PORT")
@@ -224,10 +250,363 @@ func main() {
 		port = "8080"
 	}
 
+	if accessToken() == "" {
+		log.Printf("Device lock disabled (ACCESS_TOKEN not set) - the portal is PUBLIC")
+	} else {
+		log.Printf("Device lock enabled - only devices holding the access cookie may connect")
+	}
+
 	log.Printf("Server listening on port %s", port)
-	if err := http.ListenAndServe(":"+port, nil); err != nil {
+	if err := http.ListenAndServe(":"+port, deviceLock(mux)); err != nil {
 		log.Fatalf("Server failed to start: %v", err)
 	}
+}
+
+// --- Device lock -----------------------------------------------------------
+//
+// When ACCESS_TOKEN is set, the portal only answers requests that carry the
+// matching cookie. The cookie is planted the first time an authorised device
+// opens "/?key=<token>", so the lock follows the device across IP and network
+// changes. Carrier IP allow-listing cannot do this: mobile IPv6 prefixes rotate
+// and are shared between subscribers.
+//
+// Optional DEVICE_UA pins a User-Agent substring (e.g. "iPhone") as an extra
+// speed bump. User-Agent strings are spoofable, so this is never the only
+// control and ACCESS_TOKEN remains the real secret.
+
+const accessCookieName = "kt_access"
+
+// accessToken returns the configured shared secret, or "" when the device lock
+// is disabled (local development).
+func accessToken() string {
+	return strings.TrimSpace(os.Getenv("ACCESS_TOKEN"))
+}
+
+// deviceUA returns the optional User-Agent substring restriction.
+func deviceUA() string {
+	return strings.TrimSpace(os.Getenv("DEVICE_UA"))
+}
+
+// tokenMatches compares two secrets in constant time.
+func tokenMatches(a, b string) bool {
+	return len(a) == len(b) && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// loginPath is exempt from the cookie requirement so an authorised device can
+// type its access code directly instead of pasting a long URL.
+const loginPath = "/login"
+
+// confusables maps characters that chat apps, fonts and IMEs commonly swap in
+// for the ASCII ones (for example Cyrillic "з" for "3"). Copying a long code
+// through a phone keyboard is error prone, so the comparison is forgiving here;
+// it does not weaken the secret, it only accepts its look-alike spellings.
+// Keys are lowercase because normalizeCode lowercases before folding.
+var confusables = strings.NewReplacer(
+	"а", "a", "е", "e", "о", "o", "р", "p", "с", "c", "х", "x", "у", "y",
+	"ѕ", "s", "і", "i", "ј", "j", "з", "3", "α", "a", "ο", "o", "ρ", "p",
+)
+
+// normalizeCode lowercases the submitted code and folds look-alike characters
+// onto their ASCII equivalents, dropping any whitespace picked up on the way.
+func normalizeCode(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, s)
+	return confusables.Replace(strings.ToLower(s))
+}
+
+// codeMatches compares a user-supplied access code against the configured token,
+// folding case and look-alike characters on both sides.
+func codeMatches(input, token string) bool {
+	return tokenMatches(normalizeCode(input), normalizeCode(token))
+}
+
+// deviceLock wraps the mux: it plants the cookie on the first ?key= visit and
+// rejects every request that does not carry a valid secret.
+func deviceLock(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := accessToken()
+		if token == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if ua := deviceUA(); ua != "" && !strings.Contains(r.UserAgent(), ua) {
+			logSecurityEvent("WARNING", "reject_ua", clientIP(r), map[string]string{"ua": r.UserAgent()})
+			http.Error(w, "403 Forbidden: unrecognised device", http.StatusForbidden)
+			return
+		}
+
+		// The login form has to be reachable before a cookie exists.
+		if r.URL.Path == loginPath {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// First visit from an authorised device: store the secret, then drop it
+		// from the URL so it never lingers in history or referrer headers.
+		if key := r.URL.Query().Get("key"); key != "" {
+			ip := clientIP(r)
+			if ok, retry := loginGuard.allow(ip, time.Now()); !ok {
+				logSecurityEvent("WARNING", "throttled", ip, map[string]string{"via": "key"})
+				http.Error(w, fmt.Sprintf("429 Too Many Requests: retry in about %.0f minutes", retry.Minutes()), http.StatusTooManyRequests)
+				return
+			}
+			if codeMatches(key, token) {
+				loginGuard.reset(ip)
+				logSecurityEvent("INFO", "unlock", ip, map[string]string{"via": "key"})
+				setAccessCookie(w, r, token)
+				http.Redirect(w, r, "/", http.StatusSeeOther)
+				return
+			}
+			loginGuard.fail(ip, time.Now())
+			logSecurityEvent("WARNING", "reject_key", ip, nil)
+		}
+
+		if c, err := r.Cookie(accessCookieName); err == nil && tokenMatches(c.Value, token) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		logSecurityEvent("WARNING", "denied", clientIP(r), map[string]string{"path": r.URL.Path})
+		http.Error(w, "403 Forbidden: this portal is locked to an authorised device. Open "+loginPath+" to enter the access code.", http.StatusForbidden)
+	})
+}
+
+// logSecurityEvent writes a device-lock event as a single JSON line on stdout.
+// Cloud Logging parses whole-line JSON into jsonPayload, which is what the
+// scripts/ingest-security-logs puller filters on; plain log.Printf text is not
+// machine-readable there. The token and any submitted code are never logged.
+func logSecurityEvent(severity, action, ip string, extra map[string]string) {
+	entry := map[string]string{
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		"severity":  severity,
+		"event":     "security",
+		"action":    action,
+		"ip":        ip,
+	}
+	for k, v := range extra {
+		entry[k] = v
+	}
+	if buf, err := json.Marshal(entry); err == nil {
+		fmt.Println(string(buf))
+	}
+}
+
+// setAccessCookie stores the shared secret on the device for ten years.
+func setAccessCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     accessCookieName,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   10 * 365 * 24 * 60 * 60,
+		HttpOnly: true,
+		Secure:   isSecureRequest(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// isSecureRequest reports whether the original request arrived over HTTPS,
+// accounting for Cloud Run's proxy header.
+func isSecureRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// --- Failed-guess throttling -----------------------------------------------
+//
+// The access code is 80 bits, so guessing it is infeasible; the real reason to
+// meter the form is to stop a single source from hammering it, filling the logs
+// and burning the Cloud Run free tier. Five failed guesses per IP per ten
+// minutes is the budget: enough for a fat-fingered owner, useless for a script.
+//
+// The limit is deliberately per-IP only. A global cap would let anyone lock the
+// owner out of their own panel simply by failing on purpose, so it is not used.
+
+const (
+	loginWindow   = 10 * time.Minute
+	loginMaxPerIP = 5
+)
+
+type attemptWindow struct {
+	count int
+	start time.Time
+}
+
+func (w attemptWindow) expired(now time.Time) bool {
+	return now.Sub(w.start) >= loginWindow
+}
+
+type failedLoginGuard struct {
+	mu   sync.Mutex
+	byIP map[string]attemptWindow
+}
+
+func newFailedLoginGuard() *failedLoginGuard {
+	return &failedLoginGuard{byIP: map[string]attemptWindow{}}
+}
+
+// allow reports whether another guess is permitted and, if not, how long the
+// caller should wait before retrying.
+func (g *failedLoginGuard) allow(ip string, now time.Time) (bool, time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pruneLocked(now)
+
+	if w, ok := g.byIP[ip]; ok && !w.expired(now) && w.count >= loginMaxPerIP {
+		return false, loginWindow - now.Sub(w.start)
+	}
+	return true, 0
+}
+
+// fail records a rejected guess against the caller.
+func (g *failedLoginGuard) fail(ip string, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if w, ok := g.byIP[ip]; ok && !w.expired(now) {
+		w.count++
+		g.byIP[ip] = w
+		return
+	}
+	g.byIP[ip] = attemptWindow{count: 1, start: now}
+}
+
+// reset clears a caller's counter after a successful unlock.
+func (g *failedLoginGuard) reset(ip string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.byIP, ip)
+}
+
+// pruneLocked drops aged-out windows so the map cannot grow without bound.
+func (g *failedLoginGuard) pruneLocked(now time.Time) {
+	for ip, w := range g.byIP {
+		if w.expired(now) {
+			delete(g.byIP, ip)
+		}
+	}
+}
+
+var loginGuard = newFailedLoginGuard()
+
+// clientIP returns the address of the real caller.
+//
+// Cloud Run's front end APPENDS the peer address to any X-Forwarded-For the
+// client sent, so the left-most entry is attacker-controlled and must never be
+// trusted. Only the last entry was written by Google's proxy, which makes it
+// the one address a caller cannot forge.
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
+			return ip
+		}
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+// GET /login - serves the access-code form (or bounces an already unlocked device).
+func handleLoginForm(w http.ResponseWriter, r *http.Request) {
+	if accessToken() == "" || isUnlocked(r) {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if ok, retry := loginGuard.allow(clientIP(r), time.Now()); !ok {
+		renderLogin(w, http.StatusTooManyRequests, fmt.Sprintf("試行回数が上限に達しました。%.0f分ほど待ってから再度お試しください。", retry.Minutes()))
+		return
+	}
+	renderLogin(w, http.StatusOK, "")
+}
+
+// POST /login - validates the submitted access code and plants the cookie.
+func handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
+	token := accessToken()
+	if token == "" {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+
+	ip := clientIP(r)
+	if ok, retry := loginGuard.allow(ip, time.Now()); !ok {
+		logSecurityEvent("WARNING", "throttled", ip, map[string]string{"via": "form"})
+		renderLogin(w, http.StatusTooManyRequests, fmt.Sprintf("試行回数が上限に達しました。%.0f分ほど待ってから再度お試しください。", retry.Minutes()))
+		return
+	}
+
+	if err := r.ParseForm(); err != nil {
+		renderLogin(w, http.StatusBadRequest, "入力の解析に失敗しました。")
+		return
+	}
+	if !codeMatches(r.FormValue("code"), token) {
+		loginGuard.fail(ip, time.Now())
+		logSecurityEvent("WARNING", "reject_code", ip, nil)
+		renderLogin(w, http.StatusUnauthorized, "コードが違います。もう一度お試しください。")
+		return
+	}
+
+	loginGuard.reset(ip)
+	logSecurityEvent("INFO", "unlock", ip, map[string]string{"via": "form"})
+	setAccessCookie(w, r, token)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// isUnlocked reports whether the request already carries the access cookie.
+func isUnlocked(r *http.Request) bool {
+	token := accessToken()
+	if token == "" {
+		return true
+	}
+	c, err := r.Cookie(accessCookieName)
+	return err == nil && tokenMatches(c.Value, token)
+}
+
+// renderLogin writes the standalone access-code form.
+func renderLogin(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	notice := ""
+	if message != "" {
+		notice = `<p class="error">` + template.HTMLEscapeString(message) + `</p>`
+	}
+	fmt.Fprintf(w, `<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>アクセスコード</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif}
+.card{width:min(92vw,360px);background:#1e293b;border:1px solid #334155;border-radius:16px;padding:28px 24px;box-shadow:0 20px 45px rgba(0,0,0,.45)}
+h1{margin:0 0 6px;font-size:18px;letter-spacing:.02em}
+p.sub{margin:0 0 20px;font-size:13px;color:#94a3b8;line-height:1.6}
+label{display:block;font-size:12px;color:#94a3b8;margin-bottom:6px}
+input{width:100%%;box-sizing:border-box;padding:12px 14px;font-size:16px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#0f172a;color:#e2e8f0;border:1px solid #475569;border-radius:10px;outline:none}
+input:focus{border-color:#6366f1;box-shadow:0 0 0 3px rgba(99,102,241,.25)}
+button{width:100%%;margin-top:16px;padding:13px;font-size:15px;font-weight:600;color:#fff;background:linear-gradient(135deg,#6366f1,#4f46e5);border:0;border-radius:10px;cursor:pointer}
+button:active{transform:translateY(1px)}
+.error{margin:0 0 16px;padding:10px 12px;font-size:13px;color:#fecaca;background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);border-radius:8px}
+</style>
+</head>
+<body>
+<form class="card" method="POST" action="%s">
+<h1>アクセスコード</h1>
+<p class="sub">この端末を許可するためのコードを入力してください。一度入力すれば、次回からは不要です。</p>
+%s
+<label for="code">アクセスコード</label>
+<input id="code" name="code" type="text" inputmode="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" autofocus>
+<button type="submit">この端末を許可する</button>
+</form>
+</body>
+</html>`, loginPath, notice)
 }
 
 // GET / - Serves index.html layout

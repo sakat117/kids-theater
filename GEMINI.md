@@ -11,10 +11,11 @@ This file contains the system architecture, file layouts, build pipelines, and m
   - **Wails v3 (Go)**: Lightweight wrapper.
   - **Asset Embedding**: Front-end static assets compiled into `www/` and embedded via Go's `embed.FS`.
   - **Local HTTP Server**: Runs on `127.0.0.1:18080` (falls back to a dynamic port if bound). Necessary to bypass YouTube embed referrer restrictions (prevents "Error 153").
-  - **API endpoints**: `/api/videos`, `/api/tag-categories` via BigQuery (fallback: Airtable).
+  - **API endpoints**: `/api/videos`, `/api/tag-categories` (backend selectable via `BACKEND` env).
 - **Database**:
-  - **Primary**: Google BigQuery (`your-gcp-project-id.kids_theater`)
-  - **Legacy**: Airtable (set `BACKEND=airtable` env var)
+  - **Primary**: Google Cloud Firestore (native mode, project `your-gcp-project-id`). Collections: `videos` (doc ID = YouTube ID) and `tag_categories` (doc ID = tag name).
+  - **Fallback**: BigQuery (`BACKEND=bigquery`, table `your-gcp-project-id.kids_theater.videos` / `.tag_categories`)
+  - **Legacy**: Airtable (set `BACKEND=airtable` env var, web-app only)
   - **Cache**: IndexedDB (Dexie.js) for offline-first browsing
 - **Frontend**:
   - **Vite + TypeScript + Vanilla JS**: Ultra-fast pure scripting configuration without external frameworks (React/Vue).
@@ -29,13 +30,17 @@ AI assistant MUST adhere to the following tree structure for all operations:
 
 ```
 /
-├── main.go               # Wails v3 entry point + BigQuery API routes
+├── main.go               # Wails v3 entry point + database API routes (BACKEND=firestore default)
 ├── autoplay_linux.go         # [DO NOT DELETE] WebKitGTK autoplay fix (GTK4, default build)
 ├── autoplay_linux_gtk3.go    # [DO NOT DELETE] WebKitGTK autoplay fix (GTK3, `-tags gtk3` build)
 ├── autoplay_stub.go          # [DO NOT DELETE] No-op stub so Windows/macOS stay unchanged
 ├── README.md             # Project documentation (human-facing)
 ├── kids-theater          # Compiled binary output
 ├── scripts/
+│   ├── migrate-to-firestore/  # One-off Go command: BigQuery -> Firestore data copy
+│   │   └── main.go            #   run with: go run ./scripts/migrate-to-firestore [-dry-run]
+│   ├── ingest-security-logs/  # Cloud Logging -> local OpenObserve back-fill
+│   │   └── main.go            #   run with: make ingest-security (creds in ~/.config/kids-theater/ingest.env)
 │   ├── migrate-to-bigquery.js # Airtable->BigQuery migration script
 │   └── ddl.sql               # BigQuery DDL
 ├── frontend/             # [EDIT TARGET] TS + Vite Frontend
@@ -49,9 +54,10 @@ AI assistant MUST adhere to the following tree structure for all operations:
 │       ├── db.ts         # IndexedDB (Dexie) configurations
 │       └── airtable.ts   # Legacy Airtable syncing scripts
 ├── web-app/              # [EDIT TARGET] Go + htmx Web Admin
-│   ├── main.go           # Web app entry (htmx, CRUD, BQ toggle via BACKEND env)
+│   ├── main.go           # Web app entry (htmx, CRUD, backend toggle via BACKEND env)
 │   ├── repository/
 │   │   ├── repository.go   # Repository interface
+│   │   ├── firestore.go    # Firestore implementation (default)
 │   │   ├── airtable.go     # Airtable implementation
 │   │   └── bigquery.go     # BigQuery implementation
 │   └── templates/
@@ -110,10 +116,11 @@ apply the same policy on the `decide-policy` signal.
    - Do NOT add React, Vue, or Tailwind CSS. Maintain pure **Vanilla TypeScript + Vanilla CSS**.
 4. **YouTube Player Integrity**:
    - Utilize `youtube-nocookie.com` inside an `iframe` to prevent external recommendations or search bar escapes. Maintain distraction-free constraints.
-5. **BigQuery First**:
-   - Default backend is BigQuery (`BACKEND=bigquery`). Fallback to Airtable with `BACKEND=airtable`.
-   - BigQuery tables: `your-gcp-project-id.kids_theater.videos` and `.tag_categories`.
-   - ADC (Application Default Credentials) are required for BigQuery access.
+5. **Firestore First**:
+   - Default backend is Firestore (`BACKEND=firestore`, the default when unset). Fallback to BigQuery with `BACKEND=bigquery`, Airtable (web-app only) with `BACKEND=airtable`.
+   - Firestore collections: `videos` (document ID = YouTube 11-char ID; fields `videoId`, `title`, `tags`, `createdAt` Unix ms) and `tag_categories` (document ID = tag name; field `category`).
+   - Credentials: `FIRESTORE_CREDENTIALS_PATH` > `gcp-bq-key.json` > ADC (`gcloud auth application-default login`) > metadata server on Cloud Run. `FIRESTORE_EMULATOR_HOST` is honoured for local testing.
+   - Point reads/writes via document ID are the intended access pattern; avoid collection scans on hot paths.
 6. **API Routes (kids-theater main.go)**:
    - `GET /api/videos` - List all videos
    - `POST /api/videos` - Create video (JSON body: `{id, title, tags, createdAt}`)
@@ -125,3 +132,12 @@ apply the same policy on the `decide-policy` signal.
    - `DELETE /api/tag-categories/{tag}` - Delete tag category
 7. **Never Remove the Autoplay Workaround**:
    - `autoplay_linux.go`, `autoplay_linux_gtk3.go`, `autoplay_stub.go` and the `about:blank` start URL in `main.go` are deliberate. See "YouTube Autoplay on Linux" above before touching them.
+8. **Web Admin Device Lock**:
+   - `web-app/main.go` wraps its mux in `deviceLock`. When the `ACCESS_TOKEN` env var is set, the Cloud Run admin portal rejects any request lacking the matching `kt_access` cookie (planted once via `/?key=<token>` or the `/login` form); `DEVICE_UA` optionally pins a User-Agent substring.
+   - Failed code guesses are metered by `loginGuard` (5 per IP per 10 min). Keep it per-IP only: a global cap would let an attacker lock the owner out of their own panel.
+   - `clientIP` must read the **last** entry of `X-Forwarded-For`. Cloud Run's front end appends the peer address, so the first entry is attacker-controlled and spoofable.
+   - Do not remove this middleware or replace it with an IP allow-list: mobile carrier IPs rotate and Cloud Run has no native IP filtering. Keep `ACCESS_TOKEN` out of the repository.
+9. **Security Event Logging (Cloud Logging -> OpenObserve)**:
+   - Device-lock events (unlock, reject_code, reject_key, reject_ua, throttled, denied) are emitted by `logSecurityEvent` in `web-app/main.go` as single-line JSON on stdout so Cloud Logging parses them into `jsonPayload`. Never log `ACCESS_TOKEN` or a submitted code.
+   - `make ingest-security` (`scripts/ingest-security-logs`) back-fills those events into the local OpenObserve stream `kids_security`; Cloud Logging is the durable store, OpenObserve is only the viewer (the PC loses events when powered off).
+   - OpenObserve credentials live in `~/.config/kids-theater/ingest.env` (outside the repository), never commit them.

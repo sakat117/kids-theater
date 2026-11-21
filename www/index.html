@@ -25,12 +25,18 @@
 
 <main>
     <div class="control-panel">
-        <div class="search-box">
-            <svg class="search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-            </svg>
-            <input type="text" id="search-input" placeholder="動画のタイトルやタグで検索...">
-            <button id="search-clear-btn" class="clear-btn" title="検索をクリア">×</button>
+        <div class="search-row">
+            <div class="search-box">
+                <svg class="search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="text" id="search-input" placeholder="動画のタイトルやタグで検索...">
+                <button id="search-clear-btn" class="clear-btn" title="検索をクリア">×</button>
+            </div>
+            <button id="play-all-btn" class="play-all-btn" title="現在の絞り込み条件で連続再生" style="display: none;">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                <span>連続再生</span>
+            </button>
         </div>
         <div class="category-filter-container">
             <div id="category-filter-list" class="category-filter-list">
@@ -60,8 +66,22 @@
 <!-- Player Overlay -->
 <div id="player-overlay" class="overlay">
     <button class="close-player" id="close-player-btn">×</button>
-    <div class="player-container" id="player-container">
-        <iframe id="player-iframe" src="about:blank" allow="autoplay; encrypted-media; gyroscope; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+    <div class="player-wrapper">
+        <div class="player-container" id="player-container">
+            <iframe id="player-iframe" src="about:blank" allow="autoplay; encrypted-media; gyroscope; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+        </div>
+        <div id="player-playlist-bar" class="player-playlist-bar" style="display: none;">
+            <button id="player-prev-btn" class="playlist-nav-btn" title="前の動画" disabled>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+            </button>
+            <div class="player-playlist-info">
+                <span id="player-playlist-title"></span>
+                <span id="player-playlist-position"></span>
+            </div>
+            <button id="player-next-btn" class="playlist-nav-btn" title="次の動画">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
+            </button>
+        </div>
     </div>
 </div>
 

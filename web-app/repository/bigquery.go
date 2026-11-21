@@ -20,6 +20,7 @@ import (
 type BigQueryRepository struct {
 	projectID  string
 	datasetID  string
+	location   string
 	client     *http.Client
 	token      string
 	tokenExpAt time.Time
@@ -37,9 +38,17 @@ func NewBigQueryRepository(ctx context.Context, projectID, datasetID string, key
 		}
 	}
 
+	// Queries must be routed to the dataset's region; the REST API defaults
+	// to the US multi-region and returns 404 for regional datasets otherwise.
+	location := os.Getenv("BQ_LOCATION")
+	if location == "" {
+		location = "us-central1"
+	}
+
 	return &BigQueryRepository{
 		projectID: projectID,
 		datasetID: datasetID,
+		location:  location,
 		client:    &http.Client{Timeout: 15 * time.Second},
 		keyFile:   keyFile,
 	}, nil
@@ -183,6 +192,14 @@ func (r *BigQueryRepository) doREST(ctx context.Context, method, path string, bo
 	}
 
 	url := fmt.Sprintf("https://bigquery.googleapis.com/bigquery/v2/projects/%s%s", r.projectID, path)
+	if strings.HasPrefix(path, "/queries") {
+		param := "location=" + r.location
+		if strings.Contains(path, "?") {
+			url += "&" + param
+		} else {
+			url += "?" + param
+		}
+	}
 
 	var bodyReader io.Reader
 	if body != nil {

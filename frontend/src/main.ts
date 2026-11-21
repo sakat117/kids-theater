@@ -22,6 +22,13 @@ import { escapeHtml } from './utils/html';
 
 export {};
 
+declare global {
+  interface Window {
+    YT: any;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
 // State
 let videos: Video[] = [];
 let allUniqueTags: string[] = [];
@@ -29,6 +36,13 @@ let activeTagFilters: string[] = [];
 let activeCategoryFilter: string = 'すべて';
 let searchKeyword: string = '';
 let editingVideoId: string | null = null;
+
+// Continuous playback state
+let continuousMode: boolean = false;
+let playlist: Video[] = [];
+let playlistIndex: number = -1;
+let ytPlayer: any = null;
+let ytApiPromise: Promise<void> | null = null;
 
 // Hierarchical tag category mappings
 const tagToCategoryMap = new Map<string, string>(); // tag -> category
@@ -62,6 +76,12 @@ const tagFilterListEl = document.getElementById('tag-filter-list');
 const tagClearBtn = document.getElementById('tag-clear-btn') as HTMLButtonElement | null;
 const searchInput = document.getElementById('search-input') as HTMLInputElement | null;
 const searchClearBtn = document.getElementById('search-clear-btn') as HTMLButtonElement | null;
+const playAllBtn = document.getElementById('play-all-btn') as HTMLButtonElement | null;
+const playerPlaylistBar = document.getElementById('player-playlist-bar');
+const playerPlaylistTitle = document.getElementById('player-playlist-title');
+const playerPlaylistPosition = document.getElementById('player-playlist-position');
+const playerPrevBtn = document.getElementById('player-prev-btn') as HTMLButtonElement | null;
+const playerNextBtn = document.getElementById('player-next-btn') as HTMLButtonElement | null;
 
 // Edit Video Modal DOM Selections
 const editVideoModal = document.getElementById('edit-video-modal');
@@ -412,12 +432,9 @@ function updateTagActiveStates(): void {
   updateTagClearBtnVisibility();
 }
 
-// Render Main Grid
-function renderGrid(): void {
-  if (!videoGrid) return;
-  videoGrid.innerHTML = '';
-  
-  const filtered = videos.filter(v => {
+// Common filter logic (used by grid rendering and continuous playback)
+function getFilteredVideos(): Video[] {
+  return videos.filter(v => {
     let matchesTag = true;
     if (activeTagFilters.length === 0) {
       if (activeCategoryFilter === 'すべて') {
@@ -453,6 +470,16 @@ function renderGrid(): void {
       
     return matchesTag && matchesSearch;
   });
+}
+
+// Render Main Grid
+function renderGrid(): void {
+  if (!videoGrid) return;
+  videoGrid.innerHTML = '';
+  
+  const filtered = getFilteredVideos();
+
+  updatePlayAllBtn(filtered.length);
 
   if (filtered.length === 0) {
     videoGrid.innerHTML = '<div class="empty-state">該当する動画が見つかりません。</div>';
@@ -500,16 +527,150 @@ function renderGrid(): void {
 }
 
 // Player Logic
-function openPlayer(videoId: string): void {
-  if (!playerOverlay || !playerIframe) return;
-  playerIframe.src = `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&autoplay=1&modestbranding=1`;
+function loadYouTubeApi(): Promise<void> {
+  if (ytApiPromise) return ytApiPromise;
+  ytApiPromise = new Promise<void>((resolve, reject) => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (prev) prev();
+      resolve();
+    };
+    const tag = document.createElement('script');
+    tag.src = 'https://www.youtube.com/iframe_api';
+    tag.onerror = () => reject(new Error('Failed to load YouTube IFrame API'));
+    document.head.appendChild(tag);
+    setTimeout(() => reject(new Error('YouTube IFrame API timed out')), 10000);
+  }).catch(err => {
+    ytApiPromise = null;
+    throw err;
+  });
+  return ytApiPromise;
+}
+
+async function ensurePlayer(): Promise<any> {
+  await loadYouTubeApi();
+  if (ytPlayer) return ytPlayer;
+  ytPlayer = await Promise.race([
+    new Promise((resolve) => {
+      new window.YT.Player('player-iframe', {
+        host: 'https://www.youtube-nocookie.com',
+        playerVars: { rel: 0, modestbranding: 1, autoplay: 1 },
+        events: {
+          onReady: (e: any) => resolve(e.target),
+          onStateChange: onPlayerStateChange
+        }
+      });
+    }),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('YouTube player init timed out')), 15000)
+    )
+  ]);
+  return ytPlayer;
+}
+
+function onPlayerStateChange(e: any): void {
+  if (e.data === window.YT.PlayerState.ENDED && continuousMode) {
+    playNextInPlaylist();
+  }
+}
+
+function updatePlaylistBar(): void {
+  if (!playerPlaylistBar || !playerPlaylistTitle || !playerPlaylistPosition) return;
+  const show = continuousMode && playlist.length > 1;
+  playerPlaylistBar.style.display = show ? 'flex' : 'none';
+  if (!show) return;
+
+  const current = playlist[playlistIndex];
+  playerPlaylistTitle.textContent = current ? current.title : '';
+  playerPlaylistPosition.textContent = `${playlistIndex + 1} / ${playlist.length}`;
+  if (playerPrevBtn) playerPrevBtn.disabled = playlistIndex <= 0;
+  if (playerNextBtn) playerNextBtn.disabled = playlistIndex >= playlist.length - 1;
+}
+
+function playAt(index: number): void {
+  if (index < 0 || index >= playlist.length) return;
+  playlistIndex = index;
+  const v = playlist[index];
+  updatePlaylistBar();
+  if (ytPlayer) {
+    ytPlayer.loadVideoById(v.id);
+  } else if (playerIframe) {
+    playerIframe.src = `https://www.youtube-nocookie.com/embed/${v.id}?rel=0&autoplay=1&modestbranding=1`;
+  }
+}
+
+function playNextInPlaylist(): void {
+  if (playlistIndex < playlist.length - 1) {
+    playAt(playlistIndex + 1);
+  } else {
+    closePlayer();
+  }
+}
+
+function playPrevInPlaylist(): void {
+  if (playlistIndex > 0) playAt(playlistIndex - 1);
+}
+
+async function openPlayer(videoId: string, options?: { continuous?: boolean }): Promise<void> {
+  if (!playerOverlay) return;
+
+  const filtered = getFilteredVideos();
+  const idx = filtered.findIndex(v => v.id === videoId);
+  if (options?.continuous && filtered.length > 0) {
+    playlist = filtered.slice();
+    playlistIndex = idx >= 0 ? idx : 0;
+    continuousMode = true;
+  } else {
+    playlist = [];
+    playlistIndex = -1;
+    continuousMode = false;
+  }
+
   playerOverlay.classList.add('active');
+  updatePlaylistBar();
+
+  try {
+    const player = await ensurePlayer();
+    if (continuousMode) {
+      playAt(playlistIndex);
+    } else {
+      player.loadVideoById(videoId);
+    }
+  } catch (err) {
+    console.error('YouTube player init failed, falling back to direct embed:', err);
+    if (playerIframe) {
+      playerIframe.src = `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&autoplay=1&modestbranding=1`;
+    }
+  }
 }
 
 function closePlayer(): void {
-  if (!playerOverlay || !playerIframe) return;
+  if (!playerOverlay) return;
   playerOverlay.classList.remove('active');
-  playerIframe.src = 'about:blank';
+  continuousMode = false;
+  playlist = [];
+  playlistIndex = -1;
+  updatePlaylistBar();
+  if (ytPlayer && typeof ytPlayer.stopVideo === 'function') {
+    try {
+      ytPlayer.stopVideo();
+    } catch (err) {
+      console.error('Failed to stop player:', err);
+    }
+  } else if (playerIframe) {
+    playerIframe.src = 'about:blank';
+  }
+}
+
+function updatePlayAllBtn(count: number): void {
+  if (!playAllBtn) return;
+  if (count > 1) {
+    playAllBtn.style.display = 'inline-flex';
+    const label = playAllBtn.querySelector('span');
+    if (label) label.textContent = `連続再生（${count}本）`;
+  } else {
+    playAllBtn.style.display = 'none';
+  }
 }
 
 // Modal Logic
@@ -842,6 +1003,15 @@ document.getElementById('close-player-btn')?.addEventListener('pointerdown', (e)
   e.preventDefault();
   closePlayer();
 });
+
+// Continuous playback event bindings
+playAllBtn?.addEventListener('click', () => {
+  const filtered = getFilteredVideos();
+  if (filtered.length === 0) return;
+  openPlayer(filtered[0].id, { continuous: true });
+});
+playerNextBtn?.addEventListener('click', playNextInPlaylist);
+playerPrevBtn?.addEventListener('click', playPrevInPlaylist);
 
 document.querySelectorAll('.close-modal-btn').forEach((btn) => {
   btn.addEventListener('pointerdown', (e) => {

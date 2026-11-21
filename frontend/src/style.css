@@ -213,6 +213,89 @@ iframe {
 }
 .close-player:hover { background: rgba(0,0,0,0.8); }
 
+/* Player wrapper (video + playlist bar) */
+.player-wrapper {
+    width: 100%;
+    max-width: 1000px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+.player-playlist-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    background: rgba(0, 0, 0, 0.45);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 0.6rem 0.9rem;
+}
+.playlist-nav-btn {
+    background: rgba(255, 255, 255, 0.08);
+    border: none;
+    color: white;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: background 0.2s;
+}
+.playlist-nav-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.2); }
+.playlist-nav-btn:disabled { opacity: 0.3; cursor: default; }
+.player-playlist-info {
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    min-width: 0;
+    flex: 1;
+}
+#player-playlist-title {
+    font-size: 0.95rem;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#player-playlist-position {
+    font-size: 0.8rem;
+    color: var(--text-sub);
+    flex-shrink: 0;
+}
+
+/* Play-all (continuous playback) button */
+.search-row {
+    display: flex;
+    gap: 0.75rem;
+    align-items: stretch;
+    width: 100%;
+}
+.search-row .search-box { flex: 1; }
+.play-all-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 0 1.25rem;
+    border: none;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+    color: white;
+    font-size: 0.95rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: filter 0.2s, transform 0.2s;
+    flex-shrink: 0;
+}
+.play-all-btn:hover {
+    filter: brightness(1.15);
+    transform: translateY(-1px);
+}
+
 /* Forms */
 .form-group {
     margin-bottom: 1.5rem;
@@ -352,18 +435,32 @@ button.btn-danger:hover { background: #dc2626; }
 
 /* Category Filters List */
 .category-filter-container {
-    overflow-x: auto;
+    overflow-y: auto;
+    max-height: 8rem;
     width: 100%;
-    scrollbar-width: none; /* Hide standard scrollbar for Firefox */
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+    overscroll-behavior: contain;
+    padding-right: 0.25rem;
 }
 .category-filter-container::-webkit-scrollbar {
-    display: none; /* Hide standard scrollbar for Chrome/Safari */
+    width: 6px;
+}
+.category-filter-container::-webkit-scrollbar-track {
+    background: transparent;
+}
+.category-filter-container::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.2);
+    border-radius: 3px;
+}
+.category-filter-container::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.35);
 }
 .category-filter-list {
     display: flex;
-    gap: 0.8rem;
+    flex-wrap: wrap;
+    gap: 0.6rem;
     padding: 0.2rem 0;
-    white-space: nowrap;
 }
 .category-btn {
     background: rgba(255, 255, 255, 0.04);
@@ -458,18 +555,32 @@ button.btn-danger:hover { background: #dc2626; }
 
 /* Tag Filters List */
 .tag-filter-container {
-    overflow-x: auto;
+    overflow-y: auto;
+    max-height: 11rem;
     width: 100%;
-    scrollbar-width: none; /* Hide standard scrollbar for Firefox */
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+    overscroll-behavior: contain;
+    padding-right: 0.25rem;
 }
 .tag-filter-container::-webkit-scrollbar {
-    display: none; /* Hide standard scrollbar for Chrome/Safari */
+    width: 6px;
+}
+.tag-filter-container::-webkit-scrollbar-track {
+    background: transparent;
+}
+.tag-filter-container::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.2);
+    border-radius: 3px;
+}
+.tag-filter-container::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.35);
 }
 .tag-filter-list {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.6rem;
     padding: 0.4rem 0.2rem;
-    white-space: nowrap;
 }
 .tag-btn {
     background: rgba(255, 255, 255, 0.05);
