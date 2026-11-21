@@ -106,7 +106,7 @@
         <select name="category" 
                 hx-patch="/categories/{{.AirtableRecordID}}" 
                 hx-trigger="change"
-                hx-target="this"
+                hx-target="closest tr"
                 hx-swap="outerHTML"
                 style="padding: 6px 12px; font-size: 0.85rem; height: auto; width: auto; background: rgba(255,255,255,0.05); border-radius: 8px;">
             <option value="" disabled>選択してください</option>

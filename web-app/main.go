@@ -98,15 +98,44 @@ func deleteCategoryFromCache(tag string) {
 }
 
 // updateCategoryInCache updates the category name for a tag in the in-memory cache.
-func updateCategoryInCache(tag, category string) {
+func updateCategoryInCache(id, category string) {
 	catMu.Lock()
 	defer catMu.Unlock()
 	for i, c := range cachedCategories {
-		if c.Tag == tag {
+		if c.Tag == id || c.AirtableRecordID == id {
 			cachedCategories[i].Category = category
 			return
 		}
 	}
+}
+
+// getUniqueCategories collects the distinct category names from the in-memory
+// cache (plus any extra values), falling back to the defaults when empty.
+func getUniqueCategories(extra ...string) []string {
+	uniqueCats := make(map[string]bool)
+	for _, c := range getCategories() {
+		if c.Category != "" {
+			uniqueCats[c.Category] = true
+		}
+	}
+	for _, c := range extra {
+		if c != "" {
+			uniqueCats[c] = true
+		}
+	}
+	if len(uniqueCats) == 0 {
+		uniqueCats["おんがく"] = true
+		uniqueCats["アニメ"] = true
+		uniqueCats["べんきょう"] = true
+		uniqueCats["えいご"] = true
+		uniqueCats["その他"] = true
+	}
+	var list []string
+	for cat := range uniqueCats {
+		list = append(list, cat)
+	}
+	sort.Strings(list)
+	return list
 }
 
 // Firestore defaults (BigQuery/Airtable remain selectable via BACKEND env)
@@ -748,25 +777,7 @@ func renderTabCategories(ctx context.Context, sortBy, sortOrder string) string {
 		categories = getCategories()
 	}
 
-	uniqueCats := make(map[string]bool)
-	for _, c := range categories {
-		if c.Category != "" {
-			uniqueCats[c.Category] = true
-		}
-	}
-	// Fallback to defaults if empty
-	if len(uniqueCats) == 0 {
-		uniqueCats["おんがく"] = true
-		uniqueCats["アニメ"] = true
-		uniqueCats["べんきょう"] = true
-		uniqueCats["えいご"] = true
-		uniqueCats["その他"] = true
-	}
-	var uniqueCatList []string
-	for cat := range uniqueCats {
-		uniqueCatList = append(uniqueCatList, cat)
-	}
-	sort.Strings(uniqueCatList)
+	uniqueCatList := getUniqueCategories()
 
 	// Sort categories by the requested field
 	sort.SliceStable(categories, func(i, j int) bool {
@@ -989,33 +1000,9 @@ func handleAddCategory(w http.ResponseWriter, r *http.Request) {
 	addCategoryToCache(tc)
 	htmlCache.DeletePrefix("html:tab:categories")
 
-	// Collect unique categories from in-memory cache
-	categories := getCategories()
-	uniqueCats := make(map[string]bool)
-	if category != "" {
-		uniqueCats[category] = true
-	}
-	for _, c := range categories {
-		if c.Category != "" {
-			uniqueCats[c.Category] = true
-		}
-	}
-	if len(uniqueCats) == 0 {
-		uniqueCats["おんがく"] = true
-		uniqueCats["アニメ"] = true
-		uniqueCats["べんきょう"] = true
-		uniqueCats["えいご"] = true
-		uniqueCats["その他"] = true
-	}
-	var uniqueCatList []string
-	for cat := range uniqueCats {
-		uniqueCatList = append(uniqueCatList, cat)
-	}
-	sort.Strings(uniqueCatList)
-
 	rowData := CategoryRowData{
 		TagCategory:      tc,
-		UniqueCategories: uniqueCatList,
+		UniqueCategories: getUniqueCategories(category),
 	}
 
 	w.Header().Set("Content-Type", "text/html")
@@ -1049,35 +1036,24 @@ func handlePatchCategory(w http.ResponseWriter, r *http.Request) {
 	updateCategoryInCache(recordID, category)
 	htmlCache.DeletePrefix("html:tab:categories")
 
-	// Return just the updated select dropdown to replace the old one
-	w.Header().Set("Content-Type", "text/html")
-	isDefault := category == "おんがく" || category == "アニメ" || category == "べんきょう" || category == "えいご" || category == "その他"
-	var customOpt string
-	if !isDefault && category != "" {
-		customOpt = fmt.Sprintf(`<option value="%s" selected>%s</option>`, category, category)
+	// Return the full updated row so the dropdown keeps listing every category
+	tc := repository.TagCategory{Tag: recordID, Category: category, AirtableRecordID: recordID}
+	for _, c := range getCategories() {
+		if c.AirtableRecordID == recordID || c.Tag == recordID {
+			tc = c
+			break
+		}
 	}
 
-	w.Write([]byte(fmt.Sprintf(`
-        <select name="category" 
-                hx-patch="/categories/%s" 
-                hx-trigger="change"
-                hx-target="this"
-                hx-swap="outerHTML"
-                style="padding: 6px 12px; font-size: 0.85rem; height: auto; width: auto; background: rgba(255,255,255,0.05); border-radius: 8px;">
-            %s
-            <option value="おんがく" %s>おんがく 🎵</option>
-            <option value="アニメ" %s>アニメ 🎬</option>
-            <option value="べんきょう" %s>べんきょう ✏️</option>
-            <option value="えいご" %s>えいご 🔤</option>
-            <option value="その他" %s>その他 📦</option>
-        </select>
-	`, recordID,
-		customOpt,
-		isSelected(category, "おんがく"),
-		isSelected(category, "アニメ"),
-		isSelected(category, "べんきょう"),
-		isSelected(category, "えいご"),
-		isSelected(category, "その他"))))
+	rowData := CategoryRowData{
+		TagCategory:      tc,
+		UniqueCategories: getUniqueCategories(category),
+	}
+
+	w.Header().Set("Content-Type", "text/html")
+	if err := tmpl.ExecuteTemplate(w, "category-row", rowData); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
 }
 
 // GET /tags/list - Returns JSON list of all distinct tags from master table
@@ -1128,13 +1104,6 @@ func handleAddTag(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"tag": tag, "status": "added"})
-}
-
-func isSelected(current, target string) string {
-	if current == target {
-		return "selected"
-	}
-	return ""
 }
 
 // DELETE /categories/{id} - Deletes a tag-category mapping

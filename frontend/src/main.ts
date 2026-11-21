@@ -43,6 +43,8 @@ let playlist: Video[] = [];
 let playlistIndex: number = -1;
 let ytPlayer: any = null;
 let ytApiPromise: Promise<void> | null = null;
+let playlistWatchdog: number | null = null;
+let advancingPlaylist: boolean = false;
 
 // Hierarchical tag category mappings
 const tagToCategoryMap = new Map<string, string>(); // tag -> category
@@ -55,7 +57,6 @@ let editingVideoForModal: Video | null = null;
 let appTitle: string = localStorage.getItem('yt_safe_title') || 'キッズシアター';
 let currentPin: string = localStorage.getItem('yt_safe_pin') || '0000';
 
-// Element DOM Selections
 const appTitleEl = document.getElementById('app-title');
 const titleInput = document.getElementById('title-input') as HTMLInputElement | null;
 const videoGrid = document.getElementById('video-grid');
@@ -569,8 +570,9 @@ async function ensurePlayer(): Promise<any> {
 }
 
 function onPlayerStateChange(e: any): void {
-  if (e.data === window.YT.PlayerState.ENDED && continuousMode) {
-    playNextInPlaylist();
+  if (!continuousMode) return;
+  if (e.data === window.YT?.PlayerState?.ENDED || e.data === 0) {
+    advancePlaylist();
   }
 }
 
@@ -592,10 +594,11 @@ function playAt(index: number): void {
   playlistIndex = index;
   const v = playlist[index];
   updatePlaylistBar();
+  startPlaylistWatchdog();
   if (ytPlayer) {
     ytPlayer.loadVideoById(v.id);
   } else if (playerIframe) {
-    playerIframe.src = `https://www.youtube-nocookie.com/embed/${v.id}?rel=0&autoplay=1&modestbranding=1`;
+    playerIframe.src = `https://www.youtube-nocookie.com/embed/${v.id}?rel=0&autoplay=1&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
   }
 }
 
@@ -609,6 +612,34 @@ function playNextInPlaylist(): void {
 
 function playPrevInPlaylist(): void {
   if (playlistIndex > 0) playAt(playlistIndex - 1);
+}
+
+function startPlaylistWatchdog(): void {
+  stopPlaylistWatchdog();
+  playlistWatchdog = window.setInterval(() => {
+    if (!continuousMode || advancingPlaylist) return;
+    if (ytPlayer && typeof ytPlayer.getPlayerState === 'function') {
+      try {
+        if (ytPlayer.getPlayerState() === 0) advancePlaylist();
+      } catch {
+        /* player busy, retry on next tick */
+      }
+    }
+  }, 1000);
+}
+
+function stopPlaylistWatchdog(): void {
+  if (playlistWatchdog !== null) {
+    clearInterval(playlistWatchdog);
+    playlistWatchdog = null;
+  }
+}
+
+function advancePlaylist(): void {
+  if (advancingPlaylist) return;
+  advancingPlaylist = true;
+  playNextInPlaylist();
+  window.setTimeout(() => { advancingPlaylist = false; }, 2000);
 }
 
 async function openPlayer(videoId: string, options?: { continuous?: boolean }): Promise<void> {
@@ -639,7 +670,7 @@ async function openPlayer(videoId: string, options?: { continuous?: boolean }): 
   } catch (err) {
     console.error('YouTube player init failed, falling back to direct embed:', err);
     if (playerIframe) {
-      playerIframe.src = `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&autoplay=1&modestbranding=1`;
+      playerIframe.src = `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&autoplay=1&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
     }
   }
 }
@@ -648,6 +679,7 @@ function closePlayer(): void {
   if (!playerOverlay) return;
   playerOverlay.classList.remove('active');
   continuousMode = false;
+  stopPlaylistWatchdog();
   playlist = [];
   playlistIndex = -1;
   updatePlaylistBar();
@@ -1012,6 +1044,36 @@ playAllBtn?.addEventListener('click', () => {
 });
 playerNextBtn?.addEventListener('click', playNextInPlaylist);
 playerPrevBtn?.addEventListener('click', playPrevInPlaylist);
+
+// Watch the raw iframe postMessage stream as well, so the next video starts
+// even when the IFrame API never loads (e.g. www.youtube.com blocked in hosts).
+// The embed player posts JSON strings; the official widget parses them, so do the same.
+window.addEventListener('message', (e: MessageEvent) => {
+  if (!e.origin || !e.origin.includes('youtube')) return;
+  let d: any = e.data;
+  if (typeof d === 'string') {
+    try { d = JSON.parse(d); } catch { return; }
+  }
+  if (!d || typeof d !== 'object') return;
+  if (d.event === 'onStateChange' && d.info === 0 && continuousMode) {
+    advancePlaylist();
+  }
+  // Without the widget JS, state changes also arrive as infoDelivery updates
+  if (d.event === 'infoDelivery' && d.info && d.info.playerState === 0 && continuousMode) {
+    advancePlaylist();
+  }
+});
+
+// Register the direct-embed iframe with the YouTube player via the same
+// "listening" handshake the official widget JS performs on every load.
+if (playerIframe) {
+  playerIframe.addEventListener('load', () => {
+    if (!playerIframe.src || playerIframe.src === 'about:blank') return;
+    playerIframe.contentWindow?.postMessage(
+      JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*'
+    );
+  });
+}
 
 document.querySelectorAll('.close-modal-btn').forEach((btn) => {
   btn.addEventListener('pointerdown', (e) => {
