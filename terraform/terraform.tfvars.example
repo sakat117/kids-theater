@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars (gitignored) and fill in your local values.
+project_id   = "your-gcp-project-id"
+region       = "us-central1"
+access_token = ""
+device_ua    = "iPhone"

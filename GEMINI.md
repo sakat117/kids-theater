@@ -141,3 +141,8 @@ apply the same policy on the `decide-policy` signal.
    - Device-lock events (unlock, reject_code, reject_key, reject_ua, throttled, denied) are emitted by `logSecurityEvent` in `web-app/main.go` as single-line JSON on stdout so Cloud Logging parses them into `jsonPayload`. Never log `ACCESS_TOKEN` or a submitted code.
    - `make ingest-security` (`scripts/ingest-security-logs`) back-fills those events into the local OpenObserve stream `kids_security`; Cloud Logging is the durable store, OpenObserve is only the viewer (the PC loses events when powered off).
    - OpenObserve credentials live in `~/.config/kids-theater/ingest.env` (outside the repository), never commit them.
+10. **GCP Free Tier / Region Lock (`us-central1`) & Terraform IaC**:
+    - Infrastructure is defined in `terraform/` (`make tf-plan` / `make tf-apply`). Keep all GCP resources (Cloud Run, Firestore `(default)`, Artifact Registry, Cloud Build staging GCS bucket, BigQuery) in **`us-central1`** to stay within Always Free quotas (Cloud Run 1 GiB/mo internet egress is North America only; GCS Always Free is `us-central1`/`us-east1`/`us-west1` single-region only).
+    - Always deploy via `make deploy-web` (passes `--region=us-central1 --gcs-source-staging-dir=gs://run-sources-your-gcp-project-id-us-central1/cloudbuild-source`) so `gcloud builds submit` does not recreate a `US` multi-region `*_cloudbuild` bucket.
+    - Keep the Artifact Registry cleanup policy (`delete-untagged` + `keep-latest-tagged`) on `cloud-run-source-deploy` to stay under 0.5 GB/mo.
+    - Never commit `terraform/terraform.tfvars` or `terraform/*.tfstate*` (they contain `ACCESS_TOKEN`).

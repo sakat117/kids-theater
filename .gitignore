@@ -62,3 +62,11 @@ __pycache__/
 
 # stray built binary at repo root
 ingest-security-logs
+
+# Terraform state and secrets (keep ACCESS_TOKEN out of git)
+terraform/.terraform/
+terraform/.terraform.lock.hcl
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfvars
+!terraform/terraform.tfvars.example

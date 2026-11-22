@@ -168,3 +168,27 @@ make rotate-access-token UA=
 ```
 
 再発行後は、新端末で `https://your-kids-theater-admin.a.run.app/login` を開き、表示された新しいコードを入力してください。Cookie の値は現在の `ACCESS_TOKEN` と比較されるため、再発行した瞬間に古い Cookie は通らなくなります。
+
+---
+
+## 7. GCP 無料枠の維持ルール (先祖返り防止)
+
+Google Cloud の Always Free 枠に完全に収めるため、**関連リソースはすべて `us-central1` に統一**しています。設定変更・再構築時は以下を崩さないでください。
+
+| リソース | 統一リージョン / 設定 | 理由（ここを外すと課金される） |
+|---|---|---|
+| **Cloud Run** (`kids-theater-admin`) | `us-central1` / リクエストベース課金 (`cpu-throttling: true`) / `min=0` | インターネット下り（Egress）1 GiB/月 無料枠は**北米リージョンのみ**（`asia-northeast1` は 1 バイト目から課金）。 |
+| **Firestore** (`(default)`) | `us-central1` / `freeTier: true` | Cloud Run と別リージョン（例: `asia-northeast1`）にするとリージョン間 Egress 課金が発生する。また、1プロジェクト1DB無料枠対象（`freeTier: true`）であること。 |
+| **Cloud Build / GCS ステージング** | `--region=us-central1` / `gs://run-sources-your-gcp-project-id-us-central1/cloudbuild-source` | Cloud Storage の Always Free（5 GB 等）は **`us-central1` / `us-east1` / `us-west1` のシングルリージョン限定**。デフォルトの `gs://<PROJECT_ID>_cloudbuild`（`US` マルチリージョン）は無料枠対象外。 |
+| **Artifact Registry** (`cloud-run-source-deploy`) | `us-central1` / クリーンアップポリシー設定済み | 無料枠は 0.5 GB/月。タグなしイメージを 1 日後に自動削除し、最新バージョンのみ保持するポリシーを設定済み（古いイメージを溜めない）。 |
+| **BigQuery** (`kids_theater`) | `us-central1` | 他リソースと同一リージョンに揃えている。 |
+
+### デプロイ時の注意
+* デプロイは必ず `make deploy-web` を使用してください（[Makefile](./Makefile) で `--region=us-central1` と `--gcs-source-staging-dir` が指定されています）。
+* `gcloud builds submit` を引数なしで単体実行すると `US` マルチリージョンの `*_cloudbuild` バケットが再作成されてしまうため避けてください。
+
+### Terraform による IaC 管理 (`terraform/`)
+GCP リソース構成（Cloud Run / Firestore / Artifact Registry / GCS ステージングバケット）は [terraform/main.tf](./terraform/main.tf) でコード化しており、`region` 変数には US シングルリージョン制約のバリデーションを入れています。
+* **ドリフト検知（先祖返りチェック）**: `make tf-plan`
+* **変更適用**: `make tf-apply`
+* 秘密情報（`ACCESS_TOKEN` 等）は Git 管理外の `terraform/terraform.tfvars`（ひな形: [terraform.tfvars.example](./terraform/terraform.tfvars.example)）に記述してください。

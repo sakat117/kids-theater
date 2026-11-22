@@ -1,4 +1,4 @@
-.PHONY: all build build-frontend build-backend run dev clean ingest-security
+.PHONY: all build build-frontend build-backend run dev clean ingest-security tf-plan tf-apply
 
 # Resolve gcloud CLI location dynamically
 GCLOUD := $(shell which gcloud 2>/dev/null || echo "$$HOME/google-cloud-sdk/bin/gcloud")
@@ -41,7 +41,7 @@ run-web:
 # アプリ側の ACCESS_TOKEN によるデバイスロックが有効なら実質的な防御になる。
 deploy-web:
 	@echo "=== Deploying Web Portal to GCP Cloud Run ==="
-	$(GCLOUD) builds submit --config cloudbuild.yaml
+	$(GCLOUD) builds submit --config cloudbuild.yaml --region=us-central1 --gcs-source-staging-dir=gs://run-sources-your-gcp-project-id-us-central1/cloudbuild-source
 	$(GCLOUD) run deploy kids-theater-admin --image us-central1-docker.pkg.dev/your-gcp-project-id/cloud-run-source-deploy/kids-theater-admin:latest --region us-central1 --port 8080 --allow-unauthenticated --max-instances 1 --update-env-vars BACKEND=firestore
 
 # 8. デバイスロック用トークンの生成 (標準出力に表示)
@@ -81,6 +81,13 @@ unset-access-token:
 #     認証情報は ~/.config/kids-theater/ingest.env (リポジトリ外) に保存
 ingest-security:
 	@go run ./scripts/ingest-security-logs
+
+# 13. Terraform (GCP インフラのドリフト検知・適用)
+tf-plan:
+	cd terraform && terraform plan
+
+tf-apply:
+	cd terraform && terraform apply
 
 # 13. クリーンアップ
 clean:
