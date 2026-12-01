@@ -134,6 +134,14 @@ resource "google_cloud_run_v2_service" "kids_theater_admin" {
         }
       }
 
+      dynamic "env" {
+        for_each = var.youtube_api_key != "" ? [var.youtube_api_key] : []
+        content {
+          name  = "YOUTUBE_API_KEY"
+          value = env.value
+        }
+      }
+
       startup_probe {
         failure_threshold = 1
         period_seconds    = 240

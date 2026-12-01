@@ -102,7 +102,7 @@ func updateCategoryInCache(id, category string) {
 	catMu.Lock()
 	defer catMu.Unlock()
 	for i, c := range cachedCategories {
-		if c.Tag == id || c.AirtableRecordID == id {
+		if c.Tag == id {
 			cachedCategories[i].Category = category
 			return
 		}
@@ -138,11 +138,9 @@ func getUniqueCategories(extra ...string) []string {
 	return list
 }
 
-// Firestore defaults (BigQuery/Airtable remain selectable via BACKEND env)
+// Firestore defaults
 const (
 	defaultFirestoreProject = "your-gcp-project-id"
-	defaultBQProject        = "your-gcp-project-id"
-	defaultBQDataset        = "kids_theater"
 )
 
 func init() {
@@ -165,22 +163,7 @@ func init() {
 
 	ctx := context.Background()
 
-	// Choose backend: Firestore (default), BigQuery or Airtable
-	backend := os.Getenv("BACKEND")
-	if backend == "" {
-		backend = "firestore" // Default to Firestore
-	}
-
-	switch backend {
-	case "firestore":
-		initFirestoreRepo(ctx)
-	case "airtable":
-		initAirtableRepo()
-	case "bigquery":
-		initBigQueryRepo(ctx)
-	default:
-		log.Fatalf("Unknown BACKEND: %s (expected 'firestore', 'bigquery' or 'airtable')", backend)
-	}
+	initFirestoreRepo(ctx)
 }
 
 func initFirestoreRepo(ctx context.Context) {
@@ -198,52 +181,6 @@ func initFirestoreRepo(ctx context.Context) {
 	repo = fsRepo
 }
 
-func initAirtableRepo() {
-	token := os.Getenv("AIRTABLE_TOKEN")
-	if token == "" {
-		log.Fatal("AIRTABLE_TOKEN environment variable is required for Airtable backend")
-	}
-	baseID := os.Getenv("AIRTABLE_BASE_ID")
-	if baseID == "" {
-		log.Fatal("AIRTABLE_BASE_ID environment variable is required for Airtable backend")
-	}
-	tableName := os.Getenv("AIRTABLE_TABLE_NAME")
-	if tableName == "" {
-		tableName = "movie_list"
-	}
-	masterBaseID := os.Getenv("AIRTABLE_MASTER_BASE_ID")
-	if masterBaseID == "" {
-		masterBaseID = baseID
-	}
-	masterTableName := os.Getenv("AIRTABLE_MASTER_TABLE_NAME")
-	if masterTableName == "" {
-		masterTableName = "tag_master"
-	}
-
-	log.Printf("Connecting to Airtable base: %s, master base: %s", baseID, masterBaseID)
-	repo = repository.NewAirtableRepository(token, baseID, tableName, masterBaseID, masterTableName)
-}
-
-func initBigQueryRepo(ctx context.Context) {
-	projectID := os.Getenv("BQ_PROJECT_ID")
-	if projectID == "" {
-		projectID = defaultBQProject
-	}
-	datasetID := os.Getenv("BQ_DATASET_ID")
-	if datasetID == "" {
-		datasetID = defaultBQDataset
-	}
-	credentialsPath := os.Getenv("BQ_CREDENTIALS_PATH") // optional
-
-	bqRepo, err := repository.NewBigQueryRepository(ctx, projectID, datasetID, credentialsPath)
-	if err != nil {
-		log.Fatalf("Failed to create BigQuery repository: %v", err)
-	}
-
-	log.Printf("Connected to BigQuery: %s.%s", projectID, datasetID)
-	repo = bqRepo
-}
-
 func main() {
 	mux := http.NewServeMux()
 
@@ -259,6 +196,7 @@ func main() {
 	mux.HandleFunc("POST /videos", handleAddVideo)
 	mux.HandleFunc("DELETE /videos/{id}", handleDeleteVideo)
 	mux.HandleFunc("GET /videos/search", handleSearchVideos)
+	mux.HandleFunc("GET /videos/title", handleVideoTitle)
 
 	// Categories CRUD
 	mux.HandleFunc("POST /categories", handleAddCategory)
@@ -883,8 +821,7 @@ func handleAddVideo(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: time.Now().UnixMilli(),
 	}
 
-	recordID, err := repo.AddVideo(ctx, v)
-	if err != nil {
+	if _, err := repo.AddVideo(ctx, v); err != nil {
 		log.Printf("Error adding video to backend: %v", err)
 		w.Header().Set("Content-Type", "text/html")
 		w.Write([]byte(fmt.Sprintf(`<div class="alert alert-error" style="margin-top: 10px;">追加に失敗しました: %v</div>`, err)))
@@ -892,8 +829,6 @@ func handleAddVideo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	htmlCache.DeletePrefix("html:tab:videos")
-
-	v.AirtableRecordID = recordID
 
 	// Return rendered new video element (and trigger a dynamic update)
 	w.Header().Set("Content-Type", "text/html")
@@ -920,6 +855,26 @@ func handleDeleteVideo(w http.ResponseWriter, r *http.Request) {
 	htmlCache.DeletePrefix("html:tab:videos")
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// GET /videos/title - Resolve a YouTube URL/ID to its title (form autofill)
+func handleVideoTitle(w http.ResponseWriter, r *http.Request) {
+	videoID := youtube.ExtractID(r.URL.Query().Get("url"))
+	if videoID == "" {
+		http.Error(w, "YouTubeのURLまたは動画IDが正しくありません", http.StatusBadRequest)
+		return
+	}
+
+	title := youtube.FetchTitle(videoID)
+	if title == "" {
+		http.Error(w, "タイトルを取得できませんでした", http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(map[string]string{"videoId": videoID, "title": title}); err != nil {
+		log.Printf("Error encoding video title response: %v", err)
+	}
 }
 
 // GET /videos/search - Search matching videos
@@ -988,14 +943,11 @@ func handleAddCategory(w http.ResponseWriter, r *http.Request) {
 		Category: category,
 	}
 
-	recordID, err := repo.AddTagCategory(ctx, tc)
-	if err != nil {
+	if _, err := repo.AddTagCategory(ctx, tc); err != nil {
 		log.Printf("Error adding category to backend: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-
-	tc.AirtableRecordID = recordID
 
 	addCategoryToCache(tc)
 	htmlCache.DeletePrefix("html:tab:categories")
@@ -1037,9 +989,9 @@ func handlePatchCategory(w http.ResponseWriter, r *http.Request) {
 	htmlCache.DeletePrefix("html:tab:categories")
 
 	// Return the full updated row so the dropdown keeps listing every category
-	tc := repository.TagCategory{Tag: recordID, Category: category, AirtableRecordID: recordID}
+	tc := repository.TagCategory{Tag: recordID, Category: category}
 	for _, c := range getCategories() {
-		if c.AirtableRecordID == recordID || c.Tag == recordID {
+		if c.Tag == recordID {
 			tc = c
 			break
 		}

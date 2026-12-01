@@ -27,3 +27,10 @@ variable "device_ua" {
   type        = string
   default     = "iPhone"
 }
+
+variable "youtube_api_key" {
+  description = "YouTube Data API v3 key for auto-filling video titles (keep out of git; empty falls back to scraping)"
+  type        = string
+  sensitive   = true
+  default     = ""
+}

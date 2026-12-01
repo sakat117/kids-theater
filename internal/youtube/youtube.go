@@ -4,9 +4,12 @@
 package youtube
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -43,12 +46,56 @@ func ExtractID(input string) string {
 	return ""
 }
 
-// FetchTitle scrapes the video title from YouTube's watch page by parsing the
-// <title> tag. Returns empty string if the page cannot be fetched or parsed.
+// FetchTitle returns the title of a YouTube video. When YOUTUBE_API_KEY is set
+// it uses the YouTube Data API v3; otherwise (or on API failure) it falls back
+// to scraping the watch page. Returns empty string if the title cannot be fetched.
 func FetchTitle(videoID string) string {
+	if apiKey := strings.TrimSpace(os.Getenv("YOUTUBE_API_KEY")); apiKey != "" {
+		if title := fetchTitleAPI(apiKey, videoID); title != "" {
+			return title
+		}
+	}
+	return fetchTitleScrape(videoID)
+}
+
+// fetchTitleAPI fetches the video title via the YouTube Data API v3 videos endpoint.
+func fetchTitleAPI(apiKey, videoID string) string {
 	client := &http.Client{Timeout: 5 * time.Second}
-	url := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
-	req, err := http.NewRequest("GET", url, nil)
+	endpoint := fmt.Sprintf(
+		"https://www.googleapis.com/youtube/v3/videos?part=snippet&id=%s&key=%s",
+		url.QueryEscape(videoID), url.QueryEscape(apiKey),
+	)
+	resp, err := client.Get(endpoint)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+
+	var payload struct {
+		Items []struct {
+			Snippet struct {
+				Title string `json:"title"`
+			} `json:"snippet"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+		return ""
+	}
+	if len(payload.Items) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(payload.Items[0].Snippet.Title)
+}
+
+// fetchTitleScrape scrapes the video title from YouTube's watch page by parsing
+// the <title> tag. Returns empty string if the page cannot be fetched or parsed.
+func fetchTitleScrape(videoID string) string {
+	client := &http.Client{Timeout: 5 * time.Second}
+	watchURL := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
+	req, err := http.NewRequest("GET", watchURL, nil)
 	if err != nil {
 		return ""
 	}

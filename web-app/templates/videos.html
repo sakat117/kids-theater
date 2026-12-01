@@ -16,8 +16,9 @@
                 <input type="text" id="video-url" name="url" placeholder="https://www.youtube.com/watch?v=..." required>
             </div>
             <div class="form-group">
-                <label for="video-title">タイトル (空欄の場合はYouTubeから取得試行)</label>
+                <label for="video-title">タイトル (URLを入れると自動取得)</label>
                 <input type="text" id="video-title" name="title" placeholder="例: アンパンマンのマーチ">
+                <div class="text-muted" id="video-title-status" style="font-size: 12px; margin-top: 4px;"></div>
             </div>
             <div class="form-group">
                 <label>タグ</label>
@@ -72,7 +73,7 @@
 </div>
 
 {{define "video-item"}}
-<div class="video-item" id="video-{{.AirtableRecordID}}">
+<div class="video-item" id="video-{{.ID}}">
     <img class="video-thumbnail" src="https://i.ytimg.com/vi/{{.ID}}/hqdefault.jpg" alt="thumbnail" onerror="this.src='https://images.unsplash.com/photo-1611162617213-7d7a39e9b1d7?w=100&auto=format&fit=crop&q=60'">
     <div class="video-details">
         <div class="video-title" title="{{.Title}}">{{.Title}}</div>
@@ -84,8 +85,8 @@
     </div>
     <div class="video-actions">
         <button class="btn-icon-delete"
-                hx-delete="/videos/{{.AirtableRecordID}}"
-                hx-target="#video-{{.AirtableRecordID}}"
+                hx-delete="/videos/{{.ID}}"
+                hx-target="#video-{{.ID}}"
                 hx-swap="delete"
                 hx-confirm="本当にこの動画を削除しますか？"
                 title="削除">
@@ -269,4 +270,53 @@ function escapeHtml(str) {
 function escapeJs(str) {
     return str.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
+
+// Auto-fetch the video title from the YouTube Data API when a URL is entered
+(function() {
+    var urlInput = document.getElementById('video-url');
+    var titleInput = document.getElementById('video-title');
+    var status = document.getElementById('video-title-status');
+    if (!urlInput || !titleInput) return;
+
+    var timer;
+    urlInput.addEventListener('input', function() {
+        clearTimeout(timer);
+        timer = setTimeout(lookupTitle, 400);
+    });
+    urlInput.addEventListener('change', function() {
+        clearTimeout(timer);
+        lookupTitle();
+    });
+
+    // Don't overwrite a title the user typed by hand
+    titleInput.addEventListener('input', function() {
+        titleInput.dataset.userEdited = '1';
+    });
+
+    var form = document.getElementById('add-video-form');
+    if (form) form.addEventListener('reset', function() {
+        delete titleInput.dataset.userEdited;
+        if (status) status.textContent = '';
+    });
+
+    function lookupTitle() {
+        var value = urlInput.value.trim();
+        if (value.length < 11) return;
+        if (status) status.textContent = 'タイトルを取得中...';
+        fetch('/videos/title?url=' + encodeURIComponent(value))
+            .then(function(res) {
+                if (!res.ok) throw new Error('lookup failed');
+                return res.json();
+            })
+            .then(function(data) {
+                if (data.title && titleInput.dataset.userEdited !== '1') {
+                    titleInput.value = data.title;
+                }
+                if (status) status.textContent = '';
+            })
+            .catch(function() {
+                if (status) status.textContent = '';
+            });
+    }
+})();
 </script>
