@@ -5,7 +5,6 @@ export interface Video {
   title: string;
   tags: string[];
   createdAt: number;
-  airtableRecordId?: string; // Airtable Record ID
 }
 
 export interface TagCategory {

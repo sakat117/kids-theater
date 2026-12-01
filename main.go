@@ -28,7 +28,7 @@ func main() {
 		log.Fatalf("failed to create sub filesystem: %v", err)
 	}
 
-	// Repository for API endpoints (Firestore by default, BigQuery selectable)
+	// Repository for API endpoints (Firestore)
 	repo, err := initRepo()
 	if err != nil {
 		log.Printf("Database not available, API endpoints disabled: %v", err)
@@ -93,51 +93,19 @@ func main() {
 	}
 }
 
-const (
-	defaultFirestoreProject = "your-gcp-project-id"
-	defaultBQProject        = "your-gcp-project-id"
-	defaultBQDataset        = "kids_theater"
-)
-
 func initRepo() (repository.Repository, error) {
 	ctx := context.Background()
 
-	backend := os.Getenv("BACKEND")
-	if backend == "" {
-		backend = "firestore"
+	projectID := os.Getenv("FIRESTORE_PROJECT_ID")
+	if projectID == "" {
+		projectID = "your-gcp-project-id"
 	}
-
-	switch backend {
-	case "firestore":
-		projectID := os.Getenv("FIRESTORE_PROJECT_ID")
-		if projectID == "" {
-			projectID = defaultFirestoreProject
-		}
-		fsRepo, err := repository.NewFirestoreRepository(ctx, projectID)
-		if err != nil {
-			return nil, err
-		}
-		log.Printf("Connected to Firestore: %s", projectID)
-		return fsRepo, nil
-	case "bigquery":
-		projectID := os.Getenv("BQ_PROJECT_ID")
-		if projectID == "" {
-			projectID = defaultBQProject
-		}
-		datasetID := os.Getenv("BQ_DATASET_ID")
-		if datasetID == "" {
-			datasetID = defaultBQDataset
-		}
-		credentialsPath := os.Getenv("BQ_CREDENTIALS_PATH")
-		bqRepo, err := repository.NewBigQueryRepository(ctx, projectID, datasetID, credentialsPath)
-		if err != nil {
-			return nil, err
-		}
-		log.Printf("Connected to BigQuery: %s.%s", projectID, datasetID)
-		return bqRepo, nil
-	default:
-		return nil, fmt.Errorf("unknown BACKEND: %s (expected 'firestore' or 'bigquery')", backend)
+	fsRepo, err := repository.NewFirestoreRepository(ctx, projectID)
+	if err != nil {
+		return nil, err
 	}
+	log.Printf("Connected to Firestore: %s", projectID)
+	return fsRepo, nil
 }
 
 func registerAPIRoutes(mux *http.ServeMux, repo repository.Repository) {
@@ -177,12 +145,10 @@ func handleAPICreateVideo(repo repository.Repository) http.HandlerFunc {
 		if v.CreatedAt == 0 {
 			v.CreatedAt = time.Now().UnixMilli()
 		}
-		id, err := repo.AddVideo(ctx, v)
-		if err != nil {
+		if _, err := repo.AddVideo(ctx, v); err != nil {
 			httputil.Error(w, http.StatusInternalServerError, err)
 			return
 		}
-		v.AirtableRecordID = id
 		httputil.JSON(w, http.StatusOK, v)
 	}
 }
@@ -249,12 +215,10 @@ func handleAPICreateTagCategory(repo repository.Repository) http.HandlerFunc {
 			httputil.Error(w, http.StatusBadRequest, fmt.Errorf("Invalid JSON: %w", err))
 			return
 		}
-		id, err := repo.AddTagCategory(ctx, tc)
-		if err != nil {
+		if _, err := repo.AddTagCategory(ctx, tc); err != nil {
 			httputil.Error(w, http.StatusInternalServerError, err)
 			return
 		}
-		tc.AirtableRecordID = id
 		httputil.JSON(w, http.StatusOK, tc)
 	}
 }

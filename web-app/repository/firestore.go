@@ -109,11 +109,10 @@ func (r *FirestoreRepository) GetVideos(ctx context.Context) ([]Video, error) {
 			d.VideoID = doc.Ref.ID
 		}
 		videos = append(videos, Video{
-			AirtableRecordID: d.VideoID,
-			ID:               d.VideoID,
-			Title:            d.Title,
-			Tags:             d.Tags,
-			CreatedAt:        d.CreatedAt,
+			ID:        d.VideoID,
+			Title:     d.Title,
+			Tags:      d.Tags,
+			CreatedAt: d.CreatedAt,
 		})
 	}
 
@@ -178,9 +177,8 @@ func (r *FirestoreRepository) GetTagCategories(ctx context.Context) ([]TagCatego
 			return nil, fmt.Errorf("parse tag category %s: %w", doc.Ref.ID, err)
 		}
 		categories = append(categories, TagCategory{
-			AirtableRecordID: doc.Ref.ID,
-			Tag:              doc.Ref.ID,
-			Category:         d.Category,
+			Tag:      doc.Ref.ID,
+			Category: d.Category,
 		})
 	}
 

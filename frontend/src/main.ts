@@ -1,13 +1,8 @@
 import { type Video } from './db';
 import {
-  isAirtableEnabled,
-  syncWithAirtable,
-  pushLocalTagsToAirtable
-} from './airtable';
-import {
-  isBQEnabled,
-  syncWithBQ
-} from './bigquery';
+  isSyncEnabled,
+  syncWithServer
+} from './api';
 import {
   migrateAndSeedDb,
   getVideos,
@@ -91,64 +86,37 @@ const editVideoTagsInput = document.getElementById('edit-video-tags-input') as H
 const saveVideoEditBtn = document.getElementById('save-video-edit-btn');
 const cancelEditBtn = document.getElementById('cancel-edit-btn');
 
-// Airtable DOM Selections
-const airtableTokenInput = document.getElementById('airtable-token-input') as HTMLInputElement | null;
-const airtableBaseInput = document.getElementById('airtable-base-input') as HTMLInputElement | null;
-const airtableTableInput = document.getElementById('airtable-table-input') as HTMLInputElement | null;
-const airtableMasterBaseInput = document.getElementById('airtable-master-base-input') as HTMLInputElement | null;
-const airtableMasterTableInput = document.getElementById('airtable-master-table-input') as HTMLInputElement | null;
-const saveAirtableBtn = document.getElementById('save-airtable-btn');
 const headerSyncBtn = document.getElementById('header-sync-btn') as HTMLButtonElement | null;
-const pushTagsBtn = document.getElementById('push-tags-btn') as HTMLButtonElement | null;
 
 // Init
 if (appTitleEl) appTitleEl.textContent = appTitle;
 if (titleInput) titleInput.value = appTitle;
 
-if (airtableTokenInput) airtableTokenInput.value = localStorage.getItem('yt_airtable_token') || '';
-if (airtableBaseInput) airtableBaseInput.value = localStorage.getItem('yt_airtable_base_id') || '';
-if (airtableTableInput) airtableTableInput.value = localStorage.getItem('yt_airtable_table_name') || '';
-if (airtableMasterBaseInput) airtableMasterBaseInput.value = localStorage.getItem('yt_airtable_master_base_id') || 'appREDACTED_MASTER';
-if (airtableMasterTableInput) airtableMasterTableInput.value = localStorage.getItem('yt_airtable_master_table_name') || 'tag_master';
-
 function updateHeaderSyncBtnVisibility(): void {
-  const bqEnabled = isBQEnabled();
-  const airtableEnabled = isAirtableEnabled();
+  const syncEnabled = isSyncEnabled();
   if (headerSyncBtn) {
-    headerSyncBtn.style.display = (bqEnabled || airtableEnabled) ? 'inline-flex' : 'none';
-  }
-  if (pushTagsBtn) {
-    pushTagsBtn.style.display = airtableEnabled ? 'inline-block' : 'none';
+    headerSyncBtn.style.display = syncEnabled ? 'inline-flex' : 'none';
   }
 }
 updateHeaderSyncBtnVisibility();
 
 initDb().catch(err => console.error('Database initialization failed:', err));
 
-// Sync Trigger Helper (works with both BQ and Airtable)
+// Sync Trigger Helper
 async function triggerSync(): Promise<any> {
-  const bqEnabled = isBQEnabled();
-  const airtableEnabled = isAirtableEnabled();
-  if (!bqEnabled && !airtableEnabled) return;
+  const syncEnabled = isSyncEnabled();
+  if (!syncEnabled) return;
 
   if (headerSyncBtn) {
     headerSyncBtn.classList.add('syncing');
     headerSyncBtn.title = '同期中...';
   }
   try {
-    if (bqEnabled) {
-      const res = await syncWithBQ();
-      const nowStr = new Date().toLocaleTimeString();
-      if (headerSyncBtn) headerSyncBtn.title = `同期完了 (${nowStr})`;
-      await loadVideos();
-      return res;
-    } else {
-      const res = await syncWithAirtable();
-      const nowStr = new Date().toLocaleTimeString();
-      if (headerSyncBtn) headerSyncBtn.title = `同期完了 (${nowStr})`;
-      await loadVideos();
-      return res;
-    }
+    const res = await syncWithServer();
+    const nowStr = new Date().toLocaleTimeString();
+    if (headerSyncBtn) headerSyncBtn.title = `同期完了 (${nowStr})`;
+    await loadVideos();
+    return res;
   } catch (err) {
     console.error('Sync failed:', err);
     if (headerSyncBtn) headerSyncBtn.title = '同期失敗';
@@ -164,7 +132,7 @@ async function initDb(): Promise<void> {
   await loadVideos();
 
   // Automatically pull the latest data from the remote database on startup
-  if (isBQEnabled() || isAirtableEnabled()) {
+  if (isSyncEnabled()) {
     try {
       await triggerSync();
     } catch (err) {
@@ -1133,43 +1101,6 @@ if (tagClearBtn) {
   });
 }
 
-// Airtable/BQ Sync Event Binding (Save Settings Only)
-saveAirtableBtn?.addEventListener('click', async () => {
-  if (!airtableTokenInput || !airtableBaseInput || !airtableTableInput) return;
-
-  const token = airtableTokenInput.value.trim();
-  const baseId = airtableBaseInput.value.trim();
-  const tableName = airtableTableInput.value.trim();
-  const masterBaseId = airtableMasterBaseInput ? airtableMasterBaseInput.value.trim() : '';
-  const masterTableName = airtableMasterTableInput ? airtableMasterTableInput.value.trim() : '';
-
-  // Save to localStorage
-  localStorage.setItem('yt_airtable_token', token);
-  localStorage.setItem('yt_airtable_base_id', baseId);
-  localStorage.setItem('yt_airtable_table_name', tableName);
-  localStorage.setItem('yt_airtable_master_base_id', masterBaseId || 'appREDACTED_MASTER');
-  localStorage.setItem('yt_airtable_master_table_name', masterTableName || 'tag_master');
-
-  updateHeaderSyncBtnVisibility();
-
-  if (!token || !baseId || !tableName) {
-    alert('設定を解除しました。');
-    return;
-  }
-
-  alert('Airtable連携設定を保存しました！最初の同期を開始します。');
-  
-  try {
-    const res = await triggerSync();
-    if (res) {
-      let msg = `同期に成功しました！\n動画 - 追加: ${res.added}件, 更新: ${res.updated}件, 削除: ${res.deleted}件, 送信: ${res.pushed}件`;
-      alert(msg);
-    }
-  } catch (err: any) {
-    alert(`初期同期に失敗しました。\nエラー: ${err.message}`);
-  }
-});
-
 // Header Sync Button Event Binding
 headerSyncBtn?.addEventListener('click', async () => {
   try {
@@ -1180,28 +1111,5 @@ headerSyncBtn?.addEventListener('click', async () => {
     }
   } catch (err: any) {
     alert(`同期に失敗しました。\nエラー: ${err.message}`);
-  }
-});
-
-// Push local tags to Airtable master table
-pushTagsBtn?.addEventListener('click', async () => {
-  if (!isAirtableEnabled() || !pushTagsBtn) return;
-
-  const originalText = pushTagsBtn.textContent;
-  pushTagsBtn.disabled = true;
-  pushTagsBtn.textContent = '反映中...';
-
-  try {
-    const res = await pushLocalTagsToAirtable();
-    alert(`タグマスタへの反映が完了しました！\nチェックしたローカルタグ: ${res.checked}件\nAirtableに追加したタグ: ${res.added}件\n${res.added > 0 ? `追加されたタグ: ${res.addedTags.join(', ')}` : '新規追加されたタグはありません。'}`);
-    
-    // Refresh local lists and tags
-    await loadVideos();
-  } catch (err: any) {
-    console.error('Failed to push tags to Airtable:', err);
-    alert(`タグマスタへの反映に失敗しました。\nエラー: ${err.message || err}`);
-  } finally {
-    pushTagsBtn.disabled = false;
-    pushTagsBtn.textContent = originalText;
   }
 });

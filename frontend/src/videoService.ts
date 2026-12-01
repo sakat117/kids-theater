@@ -1,17 +1,10 @@
 import { db, type Video } from './db';
 import {
-  isAirtableEnabled,
-  createAirtableRecord,
-  updateAirtableRecord,
-  deleteAirtableRecord,
-  findAirtableRecordIdByVideoId
-} from './airtable';
-import {
-  isBQEnabled,
-  createVideo as bqCreateVideo,
-  updateVideo as bqUpdateVideo,
-  deleteVideo as bqDeleteVideo,
-} from './bigquery';
+  isSyncEnabled,
+  createVideo as apiCreateVideo,
+  updateVideo as apiUpdateVideo,
+  deleteVideo as apiDeleteVideo,
+} from './api';
 
 export const DEFAULT_VIDEOS: Video[] = [
   { id: 'jNQXAC9IVRw', title: 'Me at the zoo', tags: ['サンプル'], createdAt: Date.now() }
@@ -77,11 +70,8 @@ export async function addVideo(videoId: string, titleVal: string, tags: string[]
     createdAt: Date.now()
   };
 
-  if (isBQEnabled()) {
-    await bqCreateVideo(videoData);
-  } else if (isAirtableEnabled()) {
-    const airtableRecordId = await createAirtableRecord(videoData);
-    videoData.airtableRecordId = airtableRecordId;
+  if (isSyncEnabled()) {
+    await apiCreateVideo(videoData);
   }
 
   await db.videos.put(videoData);
@@ -92,18 +82,8 @@ export async function addVideo(videoId: string, titleVal: string, tags: string[]
  * Delete a video from IndexedDB and sync delete with remote if enabled.
  */
 export async function deleteVideo(id: string): Promise<void> {
-  const video = await db.videos.get(id);
-
-  if (isBQEnabled()) {
-    await bqDeleteVideo(id);
-  } else if (video && isAirtableEnabled()) {
-    let airtableRecordId = video.airtableRecordId;
-    if (!airtableRecordId) {
-      airtableRecordId = await findAirtableRecordIdByVideoId(id) || undefined;
-    }
-    if (airtableRecordId) {
-      await deleteAirtableRecord(airtableRecordId);
-    }
+  if (isSyncEnabled()) {
+    await apiDeleteVideo(id);
   }
 
   await db.videos.delete(id);
@@ -113,34 +93,8 @@ export async function deleteVideo(id: string): Promise<void> {
  * Update video title and tags in IndexedDB and remote if enabled.
  */
 export async function updateVideo(id: string, newTitle: string, newTags: string[]): Promise<void> {
-  if (isBQEnabled()) {
-    await bqUpdateVideo(id, newTitle, newTags);
-  } else {
-    const video = await db.videos.get(id);
-    let updatedAirtableRecordId: string | undefined = video?.airtableRecordId;
-
-    if (video && isAirtableEnabled()) {
-      if (!updatedAirtableRecordId) {
-        updatedAirtableRecordId = await findAirtableRecordIdByVideoId(id) || undefined;
-      }
-      if (updatedAirtableRecordId) {
-        await updateAirtableRecord(updatedAirtableRecordId, { title: newTitle, tags: newTags });
-      } else {
-        updatedAirtableRecordId = await createAirtableRecord({
-          id,
-          title: newTitle,
-          tags: newTags,
-          createdAt: Date.now()
-        });
-      }
-    }
-
-    await db.videos.update(id, {
-      title: newTitle,
-      tags: newTags,
-      ...(updatedAirtableRecordId ? { airtableRecordId: updatedAirtableRecordId } : {})
-    });
-    return;
+  if (isSyncEnabled()) {
+    await apiUpdateVideo(id, newTitle, newTags);
   }
 
   await db.videos.update(id, {

@@ -116,7 +116,7 @@ Wails v3 は Linux (WebKitGTK) 向けの自動再生設定を公開していな�
 
 ## 6. 管理用Webポータル (Cloud Run) のデバイスロック
 
-`web-app/` の管理ポータルは Cloud Run 上で動作し、既定では **URL を知っている人は誰でも** 動画・タグカテゴリを追加/編集/削除できます（＝本番のデータベース（Firestore/BigQuery）を書き換え可能）。スマートフォンなど特定の端末だけに許可する場合は、共有シークレットによるデバイスロックを有効にします。
+`web-app/` の管理ポータルは Cloud Run 上で動作し、既定では **URL を知っている人は誰でも** 動画・タグカテゴリを追加/編集/削除できます（＝本番のデータベース（Firestore）を書き換え可能）。スマートフォンなど特定の端末だけに許可する場合は、共有シークレットによるデバイスロックを有効にします。
 
 ### 仕組み
 * 環境変数 `ACCESS_TOKEN` を設定すると、ポータルは**正しい Cookie を持つ端末以外を 403 で拒否**します。
@@ -181,7 +181,6 @@ Google Cloud の Always Free 枠に完全に収めるため、**関連リソー�
 | **Firestore** (`(default)`) | `us-central1` / `freeTier: true` | Cloud Run と別リージョン（例: `asia-northeast1`）にするとリージョン間 Egress 課金が発生する。また、1プロジェクト1DB無料枠対象（`freeTier: true`）であること。 |
 | **Cloud Build / GCS ステージング** | `--region=us-central1` / `gs://run-sources-your-gcp-project-id-us-central1/cloudbuild-source` | Cloud Storage の Always Free（5 GB 等）は **`us-central1` / `us-east1` / `us-west1` のシングルリージョン限定**。デフォルトの `gs://<PROJECT_ID>_cloudbuild`（`US` マルチリージョン）は無料枠対象外。 |
 | **Artifact Registry** (`cloud-run-source-deploy`) | `us-central1` / クリーンアップポリシー設定済み | 無料枠は 0.5 GB/月。タグなしイメージを 1 日後に自動削除し、最新バージョンのみ保持するポリシーを設定済み（古いイメージを溜めない）。 |
-| **BigQuery** (`kids_theater`) | `us-central1` | 他リソースと同一リージョンに揃えている。 |
 
 ### デプロイ時の注意
 * デプロイは必ず `make deploy-web` を使用してください（[Makefile](./Makefile) で `--region=us-central1` と `--gcs-source-staging-dir` が指定されています）。

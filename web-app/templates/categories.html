@@ -99,12 +99,12 @@
 </div>
 
 {{define "category-row"}}
-<tr id="category-{{.AirtableRecordID | safeCSSID}}">
+<tr id="category-{{.Tag | safeCSSID}}">
     <td><span class="tag-badge" style="font-size: 0.85rem;">{{.Tag}}</span></td>
     <td>
         <!-- Inline editing/select with htmx: when changes, patches instantly! -->
         <select name="category" 
-                hx-patch="/categories/{{.AirtableRecordID}}" 
+                hx-patch="/categories/{{.Tag}}" 
                 hx-trigger="change"
                 hx-target="closest tr"
                 hx-swap="outerHTML"
@@ -117,7 +117,7 @@
     </td>
     <td style="text-align: right;">
         <button class="btn-icon-delete"
-                hx-delete="/categories/{{.AirtableRecordID}}"
+                hx-delete="/categories/{{.Tag}}"
                 hx-target="closest tr"
                 hx-swap="delete"
                 hx-confirm="本当にこの設定を削除しますか？"

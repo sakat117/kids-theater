@@ -42,7 +42,7 @@ run-web:
 deploy-web:
 	@echo "=== Deploying Web Portal to GCP Cloud Run ==="
 	$(GCLOUD) builds submit --config cloudbuild.yaml --region=us-central1 --gcs-source-staging-dir=gs://run-sources-your-gcp-project-id-us-central1/cloudbuild-source
-	$(GCLOUD) run deploy kids-theater-admin --image us-central1-docker.pkg.dev/your-gcp-project-id/cloud-run-source-deploy/kids-theater-admin:latest --region us-central1 --port 8080 --allow-unauthenticated --max-instances 1 --update-env-vars BACKEND=firestore
+	$(GCLOUD) run deploy kids-theater-admin --image us-central1-docker.pkg.dev/your-gcp-project-id/cloud-run-source-deploy/kids-theater-admin:latest --region us-central1 --port 8080 --allow-unauthenticated --max-instances 1
 
 # 8. デバイスロック用トークンの生成 (標準出力に表示)
 #    小文字英数字のみ・紛らわしい 0/1/l/o を除外・ハイフンなし (80bit)
