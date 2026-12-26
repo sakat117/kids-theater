@@ -15,14 +15,15 @@
 //
 // Environment:
 //
-//	OO_URL      OpenObserve base URL           (default http://127.0.0.1:5080)
-//	OO_ORG      organisation name              (default "default")
-//	OO_STREAM   stream to write into           (default "kids_security")
-//	OO_USER     OpenObserve user email         (required, no default)
-//	OO_PASSWORD OpenObserve password           (required, no default)
-//	GCP_PROJECT GCP project to read logs from  (optional; defaults to the
-//	                                            active gcloud project)
-//	GCLOUD_BIN  path to the gcloud CLI         (optional)
+//	OO_URL          OpenObserve base URL           (default http://127.0.0.1:5080)
+//	OO_ORG          organisation name              (default "default")
+//	OO_STREAM       security stream to write into  (default "kids_security")
+//	OO_AUDIT_STREAM audit stream to write into     (default "kids_audit")
+//	OO_USER         OpenObserve user email         (required, no default)
+//	OO_PASSWORD     OpenObserve password           (required, no default)
+//	GCP_PROJECT     GCP project to read logs from  (optional; defaults to the
+//	                                                active gcloud project)
+//	GCLOUD_BIN      path to the gcloud CLI         (optional)
 package main
 
 import (
@@ -42,23 +43,25 @@ import (
 const lookbackWhenNoState = 7 * 24 * time.Hour
 
 type config struct {
-	url      string
-	org      string
-	stream   string
-	user     string
-	password string
-	project  string
+	url         string
+	org         string
+	stream      string
+	auditStream string
+	user        string
+	password    string
+	project     string
 }
 
 func loadConfig() (config, error) {
 	applyEnvFile()
 	c := config{
-		url:      envOr("OO_URL", "http://127.0.0.1:5080"),
-		org:      envOr("OO_ORG", "default"),
-		stream:   envOr("OO_STREAM", "kids_security"),
-		user:     os.Getenv("OO_USER"),
-		password: os.Getenv("OO_PASSWORD"),
-		project:  os.Getenv("GCP_PROJECT"),
+		url:         envOr("OO_URL", "http://127.0.0.1:5080"),
+		org:         envOr("OO_ORG", "default"),
+		stream:      envOr("OO_STREAM", "kids_security"),
+		auditStream: envOr("OO_AUDIT_STREAM", "kids_audit"),
+		user:        os.Getenv("OO_USER"),
+		password:    os.Getenv("OO_PASSWORD"),
+		project:     os.Getenv("GCP_PROJECT"),
 	}
 	return c, nil
 }
@@ -164,15 +167,32 @@ func run() error {
 	if cfg.user == "" || cfg.password == "" {
 		return errors.New("OO_USER and OO_PASSWORD must be set (see ~/.config/kids-theater/ingest.env)")
 	}
-	if err := pushToOpenObserve(cfg, records); err != nil {
-		return err
+
+	var securityRecords, auditRecords []map[string]any
+	for _, r := range records {
+		if r["event"] == "audit" {
+			auditRecords = append(auditRecords, r)
+		} else {
+			securityRecords = append(securityRecords, r)
+		}
+	}
+
+	if len(securityRecords) > 0 {
+		if err := pushToOpenObserve(cfg, cfg.stream, securityRecords); err != nil {
+			return err
+		}
+	}
+	if len(auditRecords) > 0 {
+		if err := pushToOpenObserve(cfg, cfg.auditStream, auditRecords); err != nil {
+			return err
+		}
 	}
 
 	if err := writeState(state{LastTimestamp: newest.Format(time.RFC3339Nano)}); err != nil {
 		return err
 	}
-	fmt.Printf("ingested %d record(s) into %s (watermark %s)\n",
-		len(records), cfg.stream, newest.UTC().Format(time.RFC3339))
+	fmt.Printf("ingested %d security record(s) into %s and %d audit record(s) into %s (watermark %s)\n",
+		len(securityRecords), cfg.stream, len(auditRecords), cfg.auditStream, newest.UTC().Format(time.RFC3339))
 	return nil
 }
 
@@ -210,7 +230,7 @@ func readCloudLogging(cfg config, start time.Time, limit int) ([]logEntry, error
 	}
 
 	filter := fmt.Sprintf(
-		`resource.type="cloud_run_revision" AND jsonPayload.event="security" AND timestamp>"%s"`,
+		`resource.type="cloud_run_revision" AND (jsonPayload.event="security" OR jsonPayload.event="audit") AND timestamp>"%s"`,
 		start.UTC().Format(time.RFC3339Nano))
 	args := []string{"logging", "read", filter,
 		"--limit", fmt.Sprint(limit), "--format", "json", "--order", "asc"}
@@ -260,12 +280,12 @@ func toRecords(entries []logEntry) ([]map[string]any, time.Time, error) {
 	return records, newest, nil
 }
 
-func pushToOpenObserve(cfg config, records []map[string]any) error {
+func pushToOpenObserve(cfg config, stream string, records []map[string]any) error {
 	buf, err := json.Marshal(records)
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("%s/api/%s/%s/_json", cfg.url, cfg.org, cfg.stream)
+	url := fmt.Sprintf("%s/api/%s/%s/_json", cfg.url, cfg.org, stream)
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(buf))
 	if err != nil {
 		return err

@@ -69,6 +69,8 @@ Always compile and sync frontend changes to backend using the provided `Makefile
   - `make run`   : Builds frontend, compiles Go binary, and runs app.
   - `make dev`   : Launches Wails v3 hot-reloading development CLI.
   - `make clean` : Purges compiled binaries and frontend build artifacts.
+  - `make scan`  : Runs Trivy filesystem scan (dependency CVEs, secrets, IaC misconfig). Trivy binary is resolved from PATH or `~/.local/bin/trivy`.
+  - `make sast`  : Runs Semgrep SAST over Go/TS sources (code-level vulnerability patterns). Cloud Run TLS / cookie-Secure rules are excluded as not applicable. Semgrep is resolved from PATH or `~/.local/bin/semgrep`.
 
 - **Manual Compilation Fallback**:
   1. `cd frontend && npm run build` (transpiles TS assets into `/www`)

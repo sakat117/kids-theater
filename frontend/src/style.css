@@ -265,6 +265,37 @@ iframe {
     color: var(--text-sub);
     flex-shrink: 0;
 }
+.player-mode-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-shrink: 0;
+}
+.playlist-mode-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--text-sub);
+    padding: 0.4rem 0.75rem;
+    border-radius: 20px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.2s ease;
+}
+.playlist-mode-btn:hover {
+    background: rgba(255, 255, 255, 0.16);
+    color: white;
+}
+.playlist-mode-btn.active {
+    background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+    border-color: transparent;
+    color: white;
+    box-shadow: 0 2px 10px rgba(99, 102, 241, 0.45);
+}
 
 /* Play-all (continuous playback) button */
 .search-row {
@@ -272,14 +303,21 @@ iframe {
     gap: 0.75rem;
     align-items: stretch;
     width: 100%;
+    flex-wrap: wrap;
 }
-.search-row .search-box { flex: 1; }
+.search-row .search-box { flex: 1; min-width: 220px; }
+.play-controls {
+    display: flex;
+    align-items: stretch;
+    gap: 0.5rem;
+    flex-shrink: 0;
+}
 .play-all-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
-    padding: 0 1.25rem;
+    padding: 0 1.15rem;
     border: none;
     border-radius: 12px;
     background: linear-gradient(135deg, #3b82f6, #8b5cf6);
@@ -293,6 +331,28 @@ iframe {
 }
 .play-all-btn:hover {
     filter: brightness(1.15);
+    transform: translateY(-1px);
+}
+.play-mode-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0 0.95rem;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-main);
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.2s, border-color 0.2s, transform 0.2s;
+    flex-shrink: 0;
+}
+.play-mode-btn:hover {
+    background: rgba(99, 102, 241, 0.25);
+    border-color: rgba(139, 92, 246, 0.5);
     transform: translateY(-1px);
 }
 

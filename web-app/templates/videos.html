@@ -70,6 +70,38 @@
             {{end}}
         </div>
     </div>
+    <!-- Edit Video Modal -->
+    <div id="edit-video-modal" class="modal-overlay" onclick="if(event.target === this) closeEditVideoModal()">
+        <div class="modal-card">
+            <div class="modal-header">
+                <span>動画の編集</span>
+                <button type="button" class="modal-close-btn" onclick="closeEditVideoModal()" aria-label="閉じる">×</button>
+            </div>
+            <form id="edit-video-form" onsubmit="submitEditVideoForm(event)">
+                <input type="hidden" id="edit-video-id" value="">
+                <div class="form-group">
+                    <label for="edit-video-title">タイトル</label>
+                    <input type="text" id="edit-video-title" name="title" required>
+                </div>
+                <div class="form-group">
+                    <label>タグ</label>
+                    <div class="tag-picker" id="edit-tag-picker">
+                        <div class="tag-picker-chips" id="edit-tag-picker-chips">
+                            <input type="text" class="tag-picker-input" id="edit-tag-picker-input"
+                                   placeholder="タグを入力または選択..." autocomplete="off">
+                        </div>
+                        <input type="hidden" id="edit-tag-picker-hidden" name="tags" value="">
+                        <div class="tag-picker-dropdown" id="edit-tag-picker-dropdown"></div>
+                    </div>
+                </div>
+                <div id="edit-form-error"></div>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-secondary" onclick="closeEditVideoModal()">キャンセル</button>
+                    <button type="submit" class="btn btn-primary" id="edit-video-submit-btn">保存する</button>
+                </div>
+            </form>
+        </div>
+    </div>
 </div>
 
 {{define "video-item"}}
@@ -84,6 +116,17 @@
         </div>
     </div>
     <div class="video-actions">
+        <button type="button"
+                class="btn-icon-edit"
+                data-id="{{.ID}}"
+                data-title="{{.Title}}"
+                data-tags="{{joinTags .Tags}}"
+                onclick="openEditVideoModal(this)"
+                title="編集">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" style="width: 19px; height: 19px;">
+              <path stroke-linecap="round" stroke-linejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0 1 15.75 21H5.25A2.25 2.25 0 0 1 3 18.75V8.25A2.25 2.25 0 0 1 5.25 6H10" />
+            </svg>
+        </button>
         <button class="btn-icon-delete"
                 hx-delete="/videos/{{.ID}}"
                 hx-target="#video-{{.ID}}"
@@ -157,6 +200,11 @@ document.addEventListener('click', function(e) {
     if (picker && !picker.contains(e.target)) {
         var d = document.getElementById('tag-picker-dropdown');
         if (d) d.classList.remove('visible');
+    }
+    var editPicker = document.getElementById('edit-tag-picker');
+    if (editPicker && !editPicker.contains(e.target)) {
+        var ed = document.getElementById('edit-tag-picker-dropdown');
+        if (ed) ed.classList.remove('visible');
     }
 });
 
@@ -319,4 +367,198 @@ function escapeJs(str) {
             });
     }
 })();
+
+// --- Edit Video Modal & Tag Picker ---
+var editSelectedTags = [];
+
+window.openEditVideoModal = function(btn) {
+    var modal = document.getElementById('edit-video-modal');
+    var idInput = document.getElementById('edit-video-id');
+    var titleInput = document.getElementById('edit-video-title');
+    var errEl = document.getElementById('edit-form-error');
+    if (!modal || !idInput || !titleInput) return;
+
+    idInput.value = btn.dataset.id || '';
+    titleInput.value = btn.dataset.title || '';
+    if (errEl) errEl.innerHTML = '';
+
+    var rawTags = btn.dataset.tags || '';
+    editSelectedTags = rawTags
+        ? rawTags.split(',').map(function(t) { return t.trim(); }).filter(Boolean)
+        : [];
+    renderEditChips();
+    updateEditHidden();
+
+    modal.classList.add('visible');
+    setTimeout(function() { titleInput.focus(); }, 50);
+};
+
+window.closeEditVideoModal = function() {
+    var modal = document.getElementById('edit-video-modal');
+    var dropdown = document.getElementById('edit-tag-picker-dropdown');
+    if (dropdown) dropdown.classList.remove('visible');
+    if (modal) modal.classList.remove('visible');
+};
+
+function bindEditTagPickerInput(input, dropdown) {
+    input.addEventListener('focus', function() {
+        filterAndShowEditDropdown(this.value, dropdown);
+    });
+    input.addEventListener('input', function() {
+        filterAndShowEditDropdown(this.value, dropdown);
+    });
+    input.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter' || e.key === ',') {
+            e.preventDefault();
+            var val = this.value.trim().replace(/,/g, '');
+            if (val) { addEditTag(val); }
+        }
+        if (e.key === 'Backspace' && this.value === '' && editSelectedTags.length > 0) {
+            removeEditTag(editSelectedTags[editSelectedTags.length - 1]);
+        }
+    });
+}
+
+function filterAndShowEditDropdown(query, dropdown) {
+    if (!dropdown) dropdown = document.getElementById('edit-tag-picker-dropdown');
+    if (!dropdown) return;
+
+    var q = query.toLowerCase().trim();
+    var matches = ALL_TAGS.filter(function(t) {
+        return t.toLowerCase().includes(q) && editSelectedTags.indexOf(t) === -1;
+    });
+
+    if (q && !ALL_TAGS.some(function(t) { return t.toLowerCase() === q; })) {
+        dropdown.innerHTML =
+            '<div class="tag-picker-option tag-picker-new" onclick="addNewEditTag(\'' + escapeJs(q) + '\')">' +
+                '✨ 「' + escapeHtml(q) + '」を新しく追加' +
+            '</div>' +
+            matches.map(function(t) {
+                return '<div class="tag-picker-option" onclick="addEditTag(\'' + escapeJs(t) + '\')">' + escapeHtml(t) + '</div>';
+            }).join('');
+    } else {
+        dropdown.innerHTML = matches.map(function(t) {
+            return '<div class="tag-picker-option" onclick="addEditTag(\'' + escapeJs(t) + '\')">' + escapeHtml(t) + '</div>';
+        }).join('');
+    }
+
+    if (dropdown.innerHTML) {
+        dropdown.classList.add('visible');
+    } else {
+        dropdown.classList.remove('visible');
+    }
+}
+
+window.addEditTag = function(tag) {
+    if (editSelectedTags.indexOf(tag) !== -1) return;
+    editSelectedTags.push(tag);
+    renderEditChips();
+    updateEditHidden();
+    var input = document.getElementById('edit-tag-picker-input');
+    if (input) { input.value = ''; input.focus(); }
+    var dropdown = document.getElementById('edit-tag-picker-dropdown');
+    if (dropdown) dropdown.classList.remove('visible');
+};
+
+window.removeEditTag = function(tag) {
+    editSelectedTags = editSelectedTags.filter(function(t) { return t !== tag; });
+    renderEditChips();
+    updateEditHidden();
+    var input = document.getElementById('edit-tag-picker-input');
+    if (input) input.focus();
+};
+
+window.addNewEditTag = function(tag) {
+    fetch('/tags', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: 'tag=' + encodeURIComponent(tag)
+    }).then(function(res) {
+        if (res.ok && ALL_TAGS.indexOf(tag) === -1) {
+            ALL_TAGS.push(tag);
+        }
+        addEditTag(tag);
+    }).catch(function() {
+        addEditTag(tag);
+    });
+};
+
+function renderEditChips() {
+    var chips = document.getElementById('edit-tag-picker-chips');
+    if (!chips) return;
+    chips.innerHTML = editSelectedTags.map(function(t) {
+        return '<span class="tag-picker-chip" onclick="removeEditTag(\'' + escapeJs(t) + '\')">' +
+            escapeHtml(t) +
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
+                '<path d="M18 6L6 18M6 6l12 12"/>' +
+            '</svg>' +
+        '</span>';
+    }).join('') + '<input type="text" class="tag-picker-input" id="edit-tag-picker-input" placeholder="タグを入力または選択..." autocomplete="off">';
+
+    var newInput = document.getElementById('edit-tag-picker-input');
+    var dropdown = document.getElementById('edit-tag-picker-dropdown');
+    if (newInput && dropdown) bindEditTagPickerInput(newInput, dropdown);
+}
+
+function updateEditHidden() {
+    var hidden = document.getElementById('edit-tag-picker-hidden');
+    if (hidden) hidden.value = editSelectedTags.join(',');
+}
+
+window.submitEditVideoForm = function(e) {
+    e.preventDefault();
+    var id = document.getElementById('edit-video-id').value;
+    var title = document.getElementById('edit-video-title').value.trim();
+    var pendingTag = (document.getElementById('edit-tag-picker-input')?.value || '').trim().replace(/,/g, '');
+    if (pendingTag && editSelectedTags.indexOf(pendingTag) === -1) {
+        editSelectedTags.push(pendingTag);
+        updateEditHidden();
+    }
+    var tags = editSelectedTags.join(',');
+    var errEl = document.getElementById('edit-form-error');
+    var submitBtn = document.getElementById('edit-video-submit-btn');
+
+    if (!title) {
+        if (errEl) errEl.innerHTML = '<div class="alert alert-error">タイトルを入力してください</div>';
+        return;
+    }
+
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = '保存中...';
+    }
+
+    fetch('/videos/' + encodeURIComponent(id), {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: 'title=' + encodeURIComponent(title) + '&tags=' + encodeURIComponent(tags)
+    }).then(function(res) {
+        if (!res.ok) {
+            return res.text().then(function(t) { throw new Error(t || '更新に失敗しました'); });
+        }
+        return res.text();
+    }).then(function(html) {
+        var existing = document.getElementById('video-' + id);
+        if (existing) {
+            var tpl = document.createElement('template');
+            tpl.innerHTML = html.trim();
+            var newEl = tpl.content.firstElementChild;
+            if (newEl) {
+                existing.replaceWith(newEl);
+                if (window.htmx) window.htmx.process(newEl);
+            }
+        }
+        editSelectedTags.forEach(function(t) {
+            if (ALL_TAGS.indexOf(t) === -1) ALL_TAGS.push(t);
+        });
+        closeEditVideoModal();
+    }).catch(function(err) {
+        if (errEl) errEl.innerHTML = '<div class="alert alert-error">更新に失敗しました: ' + escapeHtml(err.message) + '</div>';
+    }).finally(function() {
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = '保存する';
+        }
+    });
+};
 </script>

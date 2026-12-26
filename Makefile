@@ -1,7 +1,13 @@
-.PHONY: all build build-frontend build-backend run dev clean ingest-security tf-plan tf-apply
+.PHONY: all build build-frontend build-backend run dev clean ingest-security tf-plan tf-apply scan sast
 
 # Resolve gcloud CLI location dynamically
 GCLOUD := $(shell which gcloud 2>/dev/null || echo "$$HOME/google-cloud-sdk/bin/gcloud")
+
+# Resolve trivy location dynamically (PATH first, then ~/.local/bin)
+TRIVY := $(shell command -v trivy 2>/dev/null || echo "$$HOME/.local/bin/trivy")
+
+# Resolve semgrep location dynamically (PATH first, then ~/.local/bin)
+SEMGREP := $(shell command -v semgrep 2>/dev/null || echo "$$HOME/.local/bin/semgrep")
 
 # デフォルトターゲット
 all: build
@@ -95,3 +101,18 @@ clean:
 	rm -f kids-theater
 	rm -f web-app-bin
 	rm -rf www/assets/*
+
+# 14. Trivy セキュリティスキャン (依存 CVE・シークレット・IaC 誤設定)
+scan:
+	@test -x "$(TRIVY)" || (echo "trivy not found: expected at $(TRIVY)"; exit 1)
+	$(TRIVY) fs --scanners vuln,secret,misconfig .
+
+# 15. Semgrep SAST スキャン (Go/TS のコードレベル脆弱性パターン)
+#     use-tls / cookie-missing-secure は除外: TLS は Cloud Run プラットフォーム側で終端され、
+#     クッキーの Secure フラグは isSecureRequest() で動的に設定済み
+sast:
+	@test -x "$(SEMGREP)" || (echo "semgrep not found: expected at $(SEMGREP)"; exit 1)
+	$(SEMGREP) scan --config p/golang --config p/javascript --config p/typescript --metrics=off \
+		--exclude-rule go.lang.security.audit.net.use-tls.use-tls \
+		--exclude-rule go.lang.security.audit.net.cookie-missing-secure.cookie-missing-secure \
+		--exclude www --exclude frontend/node_modules --exclude frontend/dist .

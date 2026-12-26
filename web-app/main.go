@@ -43,6 +43,8 @@ var (
 	htmlCache        = cache.New[[]byte](5 * time.Minute)
 )
 
+var addVideoErrTmpl = template.Must(template.New("add-video-err").Parse(`<div class="alert alert-error" style="margin-top: 10px;">追加に失敗しました: {{.}}</div>`))
+
 // loadCategories fetches categories from BQ into the in-memory cache (once).
 func loadCategories(ctx context.Context) error {
 	catMu.Lock()
@@ -155,6 +157,9 @@ func init() {
 				return '-'
 			}, s)
 		},
+		"joinTags": func(tags []string) string {
+			return strings.Join(tags, ",")
+		},
 	})
 	tmpl, err = tmpl.ParseFS(templatesFS, "templates/index.html", "templates/videos.html", "templates/categories.html")
 	if err != nil {
@@ -194,6 +199,7 @@ func main() {
 
 	// Videos CRUD
 	mux.HandleFunc("POST /videos", handleAddVideo)
+	mux.HandleFunc("PATCH /videos/{id}", handleUpdateVideo)
 	mux.HandleFunc("DELETE /videos/{id}", handleDeleteVideo)
 	mux.HandleFunc("GET /videos/search", handleSearchVideos)
 	mux.HandleFunc("GET /videos/title", handleVideoTitle)
@@ -352,6 +358,24 @@ func logSecurityEvent(severity, action, ip string, extra map[string]string) {
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		"severity":  severity,
 		"event":     "security",
+		"action":    action,
+		"ip":        ip,
+	}
+	for k, v := range extra {
+		entry[k] = v
+	}
+	if buf, err := json.Marshal(entry); err == nil {
+		fmt.Println(string(buf))
+	}
+}
+
+// logAuditEvent writes an admin mutation event as a single JSON line on stdout
+// so Cloud Logging parses it into jsonPayload for OpenObserve ingestion.
+func logAuditEvent(action, ip string, extra map[string]any) {
+	entry := map[string]any{
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		"severity":  "INFO",
+		"event":     "audit",
 		"action":    action,
 		"ip":        ip,
 	}
@@ -652,7 +676,7 @@ func renderTabVideos(ctx context.Context) string {
 	vr := <-videosCh
 	if vr.err != nil {
 		log.Printf("Error fetching videos: %v", vr.err)
-		return fmt.Sprintf(`<div class="alert alert-error">動画の読み込みに失敗しました: %v</div>`, vr.err)
+		return fmt.Sprintf(`<div class="alert alert-error">動画の読み込みに失敗しました: %v</div>`, template.HTMLEscapeString(vr.err.Error()))
 	}
 
 	tr := <-tagsCh
@@ -672,7 +696,7 @@ func renderTabVideos(ctx context.Context) string {
 
 	var buf bytes.Buffer
 	if err := tmpl.ExecuteTemplate(&buf, "videos.html", data); err != nil {
-		return fmt.Sprintf(`<div class="alert alert-error">テンプレートエラー: %v</div>`, err)
+		return fmt.Sprintf(`<div class="alert alert-error">テンプレートエラー: %v</div>`, template.HTMLEscapeString(err.Error()))
 	}
 	html := buf.String()
 	htmlCache.Set("html:tab:videos", []byte(html))
@@ -710,7 +734,7 @@ func renderTabCategories(ctx context.Context, sortBy, sortOrder string) string {
 	if categories == nil {
 		if err := loadCategories(ctx); err != nil {
 			log.Printf("Error fetching categories: %v", err)
-			return fmt.Sprintf(`<div class="alert alert-error">大分類マスタの読み込みに失敗しました: %v</div>`, err)
+			return fmt.Sprintf(`<div class="alert alert-error">大分類マスタの読み込みに失敗しました: %v</div>`, template.HTMLEscapeString(err.Error()))
 		}
 		categories = getCategories()
 	}
@@ -753,7 +777,7 @@ func renderTabCategories(ctx context.Context, sortBy, sortOrder string) string {
 
 	var buf bytes.Buffer
 	if err := tmpl.ExecuteTemplate(&buf, "categories.html", data); err != nil {
-		return fmt.Sprintf(`<div class="alert alert-error">テンプレートエラー: %v</div>`, err)
+		return fmt.Sprintf(`<div class="alert alert-error">テンプレートエラー: %v</div>`, template.HTMLEscapeString(err.Error()))
 	}
 	html := buf.String()
 	htmlCache.Set(cacheKey, []byte(html))
@@ -824,13 +848,98 @@ func handleAddVideo(w http.ResponseWriter, r *http.Request) {
 	if _, err := repo.AddVideo(ctx, v); err != nil {
 		log.Printf("Error adding video to backend: %v", err)
 		w.Header().Set("Content-Type", "text/html")
-		w.Write([]byte(fmt.Sprintf(`<div class="alert alert-error" style="margin-top: 10px;">追加に失敗しました: %v</div>`, err)))
+		_ = addVideoErrTmpl.Execute(w, err.Error())
 		return
 	}
 
 	htmlCache.DeletePrefix("html:tab:videos")
+	logAuditEvent("video_add", clientIP(r), map[string]any{
+		"videoId": v.ID,
+		"title":   v.Title,
+		"tags":    v.Tags,
+	})
 
 	// Return rendered new video element (and trigger a dynamic update)
+	w.Header().Set("Content-Type", "text/html")
+	if err := tmpl.ExecuteTemplate(w, "video-item", v); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
+}
+
+// PATCH /videos/{id} - Updates a video's title and tags
+func handleUpdateVideo(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	recordID := r.PathValue("id")
+	if recordID == "" {
+		http.Error(w, "Missing video record ID", http.StatusBadRequest)
+		return
+	}
+
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form data", http.StatusBadRequest)
+		return
+	}
+
+	title := strings.TrimSpace(r.FormValue("title"))
+	if title == "" {
+		http.Error(w, "タイトルを入力してください", http.StatusBadRequest)
+		return
+	}
+
+	tagsRaw := r.FormValue("tags")
+	tags := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, t := range strings.Split(tagsRaw, ",") {
+		trimmed := strings.TrimSpace(t)
+		if trimmed != "" && !seen[trimmed] {
+			seen[trimmed] = true
+			tags = append(tags, trimmed)
+		}
+	}
+
+	// Auto-add any new tags to master table (tag_categories)
+	existingTags, err := repo.GetDistinctTags(ctx)
+	if err == nil {
+		existingTagSet := make(map[string]bool, len(existingTags))
+		for _, t := range existingTags {
+			existingTagSet[t] = true
+		}
+		addedNewTag := false
+		for _, t := range tags {
+			if !existingTagSet[t] {
+				tc := repository.TagCategory{
+					Tag:      t,
+					Category: "その他",
+				}
+				if _, err := repo.AddTagCategory(ctx, tc); err == nil {
+					addCategoryToCache(tc)
+					addedNewTag = true
+				}
+			}
+		}
+		if addedNewTag {
+			htmlCache.DeletePrefix("html:tab:categories")
+		}
+	}
+
+	if err := repo.UpdateVideo(ctx, recordID, title, tags); err != nil {
+		log.Printf("Error updating video in backend: %v", err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	htmlCache.DeletePrefix("html:tab:videos")
+	logAuditEvent("video_update", clientIP(r), map[string]any{
+		"videoId": recordID,
+		"title":   title,
+		"tags":    tags,
+	})
+
+	v := repository.Video{
+		ID:    recordID,
+		Title: title,
+		Tags:  tags,
+	}
 	w.Header().Set("Content-Type", "text/html")
 	if err := tmpl.ExecuteTemplate(w, "video-item", v); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -853,6 +962,9 @@ func handleDeleteVideo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	htmlCache.DeletePrefix("html:tab:videos")
+	logAuditEvent("video_delete", clientIP(r), map[string]any{
+		"videoId": recordID,
+	})
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -951,6 +1063,10 @@ func handleAddCategory(w http.ResponseWriter, r *http.Request) {
 
 	addCategoryToCache(tc)
 	htmlCache.DeletePrefix("html:tab:categories")
+	logAuditEvent("category_add", clientIP(r), map[string]any{
+		"tag":      tc.Tag,
+		"category": tc.Category,
+	})
 
 	rowData := CategoryRowData{
 		TagCategory:      tc,
@@ -987,6 +1103,10 @@ func handlePatchCategory(w http.ResponseWriter, r *http.Request) {
 
 	updateCategoryInCache(recordID, category)
 	htmlCache.DeletePrefix("html:tab:categories")
+	logAuditEvent("category_update", clientIP(r), map[string]any{
+		"tag":      recordID,
+		"category": category,
+	})
 
 	// Return the full updated row so the dropdown keeps listing every category
 	tc := repository.TagCategory{Tag: recordID, Category: category}
@@ -1053,6 +1173,10 @@ func handleAddTag(w http.ResponseWriter, r *http.Request) {
 
 	addCategoryToCache(tc)
 	htmlCache.DeletePrefix("html:tab:categories")
+	logAuditEvent("category_add", clientIP(r), map[string]any{
+		"tag":      tc.Tag,
+		"category": tc.Category,
+	})
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"tag": tag, "status": "added"})
@@ -1075,6 +1199,9 @@ func handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 
 	deleteCategoryFromCache(recordID)
 	htmlCache.DeletePrefix("html:tab:categories")
+	logAuditEvent("category_delete", clientIP(r), map[string]any{
+		"tag": recordID,
+	})
 
 	w.WriteHeader(http.StatusOK)
 }

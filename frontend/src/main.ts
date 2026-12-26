@@ -1,7 +1,9 @@
 import { type Video } from './db';
 import {
   isSyncEnabled,
-  syncWithServer
+  syncWithServer,
+  sendWatchEvent,
+  type WatchEventPayload
 } from './api';
 import {
   migrateAndSeedDb,
@@ -32,14 +34,28 @@ let activeCategoryFilter: string = 'すべて';
 let searchKeyword: string = '';
 let editingVideoId: string | null = null;
 
-// Continuous playback state
+// Continuous playback & playback mode state
+type PlaybackOrder = 'normal' | 'reverse' | 'shuffle';
+
 let continuousMode: boolean = false;
+let playbackOrder: PlaybackOrder = 'normal';
+let repeatOne: boolean = false;
+let basePlaylist: Video[] = [];
 let playlist: Video[] = [];
 let playlistIndex: number = -1;
+let currentVideo: Video | null = null;
 let ytPlayer: any = null;
 let ytApiPromise: Promise<void> | null = null;
 let playlistWatchdog: number | null = null;
 let advancingPlaylist: boolean = false;
+
+interface ActiveWatchSession {
+  video: Video;
+  startedAt: number;
+  playbackMode: WatchEventPayload['playbackMode'];
+  repeatOne: boolean;
+}
+let activeWatchSession: ActiveWatchSession | null = null;
 
 // Hierarchical tag category mappings
 const tagToCategoryMap = new Map<string, string>(); // tag -> category
@@ -72,12 +88,18 @@ const tagFilterListEl = document.getElementById('tag-filter-list');
 const tagClearBtn = document.getElementById('tag-clear-btn') as HTMLButtonElement | null;
 const searchInput = document.getElementById('search-input') as HTMLInputElement | null;
 const searchClearBtn = document.getElementById('search-clear-btn') as HTMLButtonElement | null;
+const playControls = document.getElementById('play-controls');
 const playAllBtn = document.getElementById('play-all-btn') as HTMLButtonElement | null;
+const playReverseBtn = document.getElementById('play-reverse-btn') as HTMLButtonElement | null;
+const playShuffleBtn = document.getElementById('play-shuffle-btn') as HTMLButtonElement | null;
 const playerPlaylistBar = document.getElementById('player-playlist-bar');
 const playerPlaylistTitle = document.getElementById('player-playlist-title');
 const playerPlaylistPosition = document.getElementById('player-playlist-position');
 const playerPrevBtn = document.getElementById('player-prev-btn') as HTMLButtonElement | null;
 const playerNextBtn = document.getElementById('player-next-btn') as HTMLButtonElement | null;
+const playerRepeatBtn = document.getElementById('player-repeat-btn') as HTMLButtonElement | null;
+const playerReverseToggleBtn = document.getElementById('player-reverse-toggle-btn') as HTMLButtonElement | null;
+const playerShuffleToggleBtn = document.getElementById('player-shuffle-toggle-btn') as HTMLButtonElement | null;
 
 // Edit Video Modal DOM Selections
 const editVideoModal = document.getElementById('edit-video-modal');
@@ -537,33 +559,148 @@ async function ensurePlayer(): Promise<any> {
   return ytPlayer;
 }
 
+function shuffleVideos(list: Video[]): Video[] {
+  const copy = list.slice();
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function getCurrentPlaybackMode(): WatchEventPayload['playbackMode'] {
+  if (!continuousMode) return 'single';
+  if (playbackOrder === 'reverse') return 'reverse';
+  if (playbackOrder === 'shuffle') return 'shuffle';
+  return 'continuous';
+}
+
+function getCategoriesForVideo(v: Video): string[] {
+  const set = new Set<string>();
+  if (v.tags && v.tags.length > 0) {
+    v.tags.forEach(t => set.add(tagToCategoryMap.get(t) || 'その他'));
+  }
+  return Array.from(set);
+}
+
+function startWatchSession(v: Video): void {
+  flushWatchSession(false);
+  const mode = getCurrentPlaybackMode();
+  activeWatchSession = {
+    video: v,
+    startedAt: Date.now(),
+    playbackMode: mode,
+    repeatOne,
+  };
+  sendWatchEvent({
+    action: 'play_start',
+    videoId: v.id,
+    title: v.title,
+    tags: v.tags || [],
+    categories: getCategoriesForVideo(v),
+    playbackMode: mode,
+    repeatOne,
+  });
+}
+
+function flushWatchSession(completed: boolean): void {
+  if (!activeWatchSession) return;
+  const s = activeWatchSession;
+  activeWatchSession = null;
+  const durationSec = Math.max(0, Math.round((Date.now() - s.startedAt) / 1000));
+  sendWatchEvent({
+    action: 'play_end',
+    videoId: s.video.id,
+    title: s.video.title,
+    tags: s.video.tags || [],
+    categories: getCategoriesForVideo(s.video),
+    playbackMode: s.playbackMode,
+    repeatOne: s.repeatOne,
+    durationSec,
+    completed,
+  });
+}
+
 function onPlayerStateChange(e: any): void {
-  if (!continuousMode) return;
+  if (!currentVideo) return;
   if (e.data === window.YT?.PlayerState?.ENDED || e.data === 0) {
-    advancePlaylist();
+    handleVideoEnded();
   }
 }
 
 function updatePlaylistBar(): void {
   if (!playerPlaylistBar || !playerPlaylistTitle || !playerPlaylistPosition) return;
-  const show = continuousMode && playlist.length > 1;
-  playerPlaylistBar.style.display = show ? 'flex' : 'none';
-  if (!show) return;
+  const showBar = currentVideo !== null;
+  playerPlaylistBar.style.display = showBar ? 'flex' : 'none';
+  if (!showBar) return;
 
-  const current = playlist[playlistIndex];
-  playerPlaylistTitle.textContent = current ? current.title : '';
-  playerPlaylistPosition.textContent = `${playlistIndex + 1} / ${playlist.length}`;
-  if (playerPrevBtn) playerPrevBtn.disabled = playlistIndex <= 0;
-  if (playerNextBtn) playerNextBtn.disabled = playlistIndex >= playlist.length - 1;
+  const isPlaylist = continuousMode && playlist.length > 1;
+  playerPlaylistTitle.textContent = currentVideo ? currentVideo.title : '';
+  playerPlaylistPosition.style.display = isPlaylist ? 'inline' : 'none';
+  if (isPlaylist) {
+    playerPlaylistPosition.textContent = `${playlistIndex + 1} / ${playlist.length}`;
+  }
+
+  if (playerPrevBtn) {
+    playerPrevBtn.style.display = isPlaylist ? 'flex' : 'none';
+    playerPrevBtn.disabled = playlistIndex <= 0;
+  }
+  if (playerNextBtn) {
+    playerNextBtn.style.display = isPlaylist ? 'flex' : 'none';
+    playerNextBtn.disabled = playlistIndex >= playlist.length - 1;
+  }
+
+  if (playerRepeatBtn) {
+    playerRepeatBtn.classList.toggle('active', repeatOne);
+    playerRepeatBtn.setAttribute('aria-pressed', String(repeatOne));
+  }
+  if (playerReverseToggleBtn) {
+    playerReverseToggleBtn.style.display = isPlaylist ? 'inline-flex' : 'none';
+    const isRev = playbackOrder === 'reverse';
+    playerReverseToggleBtn.classList.toggle('active', isRev);
+    playerReverseToggleBtn.setAttribute('aria-pressed', String(isRev));
+  }
+  if (playerShuffleToggleBtn) {
+    playerShuffleToggleBtn.style.display = isPlaylist ? 'inline-flex' : 'none';
+    const isShuf = playbackOrder === 'shuffle';
+    playerShuffleToggleBtn.classList.toggle('active', isShuf);
+    playerShuffleToggleBtn.setAttribute('aria-pressed', String(isShuf));
+  }
+}
+
+function loadVideoIntoPlayer(v: Video): void {
+  currentVideo = v;
+  updatePlaylistBar();
+  startPlaylistWatchdog();
+  startWatchSession(v);
+  if (ytPlayer) {
+    ytPlayer.loadVideoById(v.id);
+  } else if (playerIframe) {
+    playerIframe.src = `https://www.youtube-nocookie.com/embed/${v.id}?rel=0&autoplay=1&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
+  }
 }
 
 function playAt(index: number): void {
   if (index < 0 || index >= playlist.length) return;
   playlistIndex = index;
-  const v = playlist[index];
-  updatePlaylistBar();
-  startPlaylistWatchdog();
-  if (ytPlayer) {
+  loadVideoIntoPlayer(playlist[index]);
+}
+
+function replayCurrentVideo(): void {
+  if (!currentVideo) return;
+  const v = currentVideo;
+  flushWatchSession(true);
+  startWatchSession(v);
+  if (ytPlayer && typeof ytPlayer.seekTo === 'function' && typeof ytPlayer.playVideo === 'function') {
+    try {
+      ytPlayer.seekTo(0, true);
+      ytPlayer.playVideo();
+      return;
+    } catch {
+      // fall through to reload
+    }
+  }
+  if (ytPlayer && typeof ytPlayer.loadVideoById === 'function') {
     ytPlayer.loadVideoById(v.id);
   } else if (playerIframe) {
     playerIframe.src = `https://www.youtube-nocookie.com/embed/${v.id}?rel=0&autoplay=1&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
@@ -582,13 +719,58 @@ function playPrevInPlaylist(): void {
   if (playlistIndex > 0) playAt(playlistIndex - 1);
 }
 
+function toggleRepeatOne(): void {
+  repeatOne = !repeatOne;
+  if (activeWatchSession) {
+    activeWatchSession.repeatOne = repeatOne;
+  }
+  updatePlaylistBar();
+}
+
+function toggleReverseOrder(): void {
+  if (!continuousMode || basePlaylist.length <= 1) return;
+  const curId = currentVideo?.id;
+  if (playbackOrder === 'reverse') {
+    playbackOrder = 'normal';
+    playlist = basePlaylist.slice();
+  } else {
+    playbackOrder = 'reverse';
+    playlist = basePlaylist.slice().reverse();
+  }
+  const idx = curId ? playlist.findIndex(v => v.id === curId) : 0;
+  playlistIndex = idx >= 0 ? idx : 0;
+  updatePlaylistBar();
+}
+
+function toggleShuffleOrder(): void {
+  if (!continuousMode || basePlaylist.length <= 1) return;
+  const cur = currentVideo;
+  if (playbackOrder === 'shuffle') {
+    playbackOrder = 'normal';
+    playlist = basePlaylist.slice();
+    const idx = cur ? playlist.findIndex(v => v.id === cur.id) : 0;
+    playlistIndex = idx >= 0 ? idx : 0;
+  } else {
+    playbackOrder = 'shuffle';
+    if (cur) {
+      const rest = shuffleVideos(basePlaylist.filter(v => v.id !== cur.id));
+      playlist = [cur, ...rest];
+      playlistIndex = 0;
+    } else {
+      playlist = shuffleVideos(basePlaylist);
+      playlistIndex = 0;
+    }
+  }
+  updatePlaylistBar();
+}
+
 function startPlaylistWatchdog(): void {
   stopPlaylistWatchdog();
   playlistWatchdog = window.setInterval(() => {
-    if (!continuousMode || advancingPlaylist) return;
+    if (!currentVideo || advancingPlaylist) return;
     if (ytPlayer && typeof ytPlayer.getPlayerState === 'function') {
       try {
-        if (ytPlayer.getPlayerState() === 0) advancePlaylist();
+        if (ytPlayer.getPlayerState() === 0) handleVideoEnded();
       } catch {
         /* player busy, retry on next tick */
       }
@@ -603,53 +785,84 @@ function stopPlaylistWatchdog(): void {
   }
 }
 
-function advancePlaylist(): void {
-  if (advancingPlaylist) return;
+function handleVideoEnded(): void {
+  if (advancingPlaylist || !currentVideo) return;
   advancingPlaylist = true;
-  playNextInPlaylist();
+  if (repeatOne) {
+    replayCurrentVideo();
+  } else if (continuousMode) {
+    flushWatchSession(true);
+    playNextInPlaylist();
+  } else {
+    flushWatchSession(true);
+  }
   window.setTimeout(() => { advancingPlaylist = false; }, 2000);
 }
 
-async function openPlayer(videoId: string, options?: { continuous?: boolean }): Promise<void> {
+async function openPlayer(videoId: string, options?: { continuous?: boolean; order?: PlaybackOrder }): Promise<void> {
   if (!playerOverlay) return;
 
   const filtered = getFilteredVideos();
-  const idx = filtered.findIndex(v => v.id === videoId);
   if (options?.continuous && filtered.length > 0) {
-    playlist = filtered.slice();
-    playlistIndex = idx >= 0 ? idx : 0;
+    basePlaylist = filtered.slice();
+    playbackOrder = options.order || 'normal';
+    if (playbackOrder === 'reverse') {
+      playlist = basePlaylist.slice().reverse();
+      playlistIndex = 0;
+    } else if (playbackOrder === 'shuffle') {
+      playlist = shuffleVideos(basePlaylist);
+      playlistIndex = 0;
+    } else {
+      playlist = basePlaylist.slice();
+      const idx = playlist.findIndex(v => v.id === videoId);
+      playlistIndex = idx >= 0 ? idx : 0;
+    }
     continuousMode = true;
+    currentVideo = playlist[playlistIndex];
   } else {
+    basePlaylist = [];
     playlist = [];
     playlistIndex = -1;
     continuousMode = false;
+    playbackOrder = 'normal';
+    currentVideo = videos.find(v => v.id === videoId) || { id: videoId, title: '', tags: [], createdAt: 0 };
   }
 
   playerOverlay.classList.add('active');
   updatePlaylistBar();
 
   try {
-    const player = await ensurePlayer();
+    await ensurePlayer();
     if (continuousMode) {
       playAt(playlistIndex);
-    } else {
-      player.loadVideoById(videoId);
+    } else if (currentVideo) {
+      loadVideoIntoPlayer(currentVideo);
     }
   } catch (err) {
     console.error('YouTube player init failed, falling back to direct embed:', err);
+    if (currentVideo) {
+      startPlaylistWatchdog();
+      startWatchSession(currentVideo);
+    }
+    const targetId = currentVideo ? currentVideo.id : videoId;
     if (playerIframe) {
-      playerIframe.src = `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&autoplay=1&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
+      playerIframe.src = `https://www.youtube-nocookie.com/embed/${targetId}?rel=0&autoplay=1&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
     }
   }
 }
 
 function closePlayer(): void {
   if (!playerOverlay) return;
+  flushWatchSession(false);
   playerOverlay.classList.remove('active');
   continuousMode = false;
+  playbackOrder = 'normal';
+  repeatOne = false;
   stopPlaylistWatchdog();
+  basePlaylist = [];
   playlist = [];
   playlistIndex = -1;
+  currentVideo = null;
   updatePlaylistBar();
   if (ytPlayer && typeof ytPlayer.stopVideo === 'function') {
     try {
@@ -663,13 +876,13 @@ function closePlayer(): void {
 }
 
 function updatePlayAllBtn(count: number): void {
-  if (!playAllBtn) return;
+  if (!playControls || !playAllBtn) return;
   if (count > 1) {
-    playAllBtn.style.display = 'inline-flex';
+    playControls.style.display = 'flex';
     const label = playAllBtn.querySelector('span');
     if (label) label.textContent = `連続再生（${count}本）`;
   } else {
-    playAllBtn.style.display = 'none';
+    playControls.style.display = 'none';
   }
 }
 
@@ -1004,14 +1217,31 @@ document.getElementById('close-player-btn')?.addEventListener('pointerdown', (e)
   closePlayer();
 });
 
-// Continuous playback event bindings
+// Continuous playback & mode event bindings
 playAllBtn?.addEventListener('click', () => {
   const filtered = getFilteredVideos();
   if (filtered.length === 0) return;
-  openPlayer(filtered[0].id, { continuous: true });
+  openPlayer(filtered[0].id, { continuous: true, order: 'normal' });
+});
+playReverseBtn?.addEventListener('click', () => {
+  const filtered = getFilteredVideos();
+  if (filtered.length === 0) return;
+  openPlayer(filtered[filtered.length - 1].id, { continuous: true, order: 'reverse' });
+});
+playShuffleBtn?.addEventListener('click', () => {
+  const filtered = getFilteredVideos();
+  if (filtered.length === 0) return;
+  openPlayer(filtered[0].id, { continuous: true, order: 'shuffle' });
 });
 playerNextBtn?.addEventListener('click', playNextInPlaylist);
 playerPrevBtn?.addEventListener('click', playPrevInPlaylist);
+playerRepeatBtn?.addEventListener('click', toggleRepeatOne);
+playerReverseToggleBtn?.addEventListener('click', toggleReverseOrder);
+playerShuffleToggleBtn?.addEventListener('click', toggleShuffleOrder);
+
+window.addEventListener('beforeunload', () => {
+  flushWatchSession(false);
+});
 
 // Watch the raw iframe postMessage stream as well, so the next video starts
 // even when the IFrame API never loads (e.g. www.youtube.com blocked in hosts).
@@ -1023,12 +1253,12 @@ window.addEventListener('message', (e: MessageEvent) => {
     try { d = JSON.parse(d); } catch { return; }
   }
   if (!d || typeof d !== 'object') return;
-  if (d.event === 'onStateChange' && d.info === 0 && continuousMode) {
-    advancePlaylist();
+  if (d.event === 'onStateChange' && d.info === 0 && currentVideo) {
+    handleVideoEnded();
   }
   // Without the widget JS, state changes also arrive as infoDelivery updates
-  if (d.event === 'infoDelivery' && d.info && d.info.playerState === 0 && continuousMode) {
-    advancePlaylist();
+  if (d.event === 'infoDelivery' && d.info && d.info.playerState === 0 && currentVideo) {
+    handleVideoEnded();
   }
 });
 
@@ -1038,7 +1268,7 @@ if (playerIframe) {
   playerIframe.addEventListener('load', () => {
     if (!playerIframe.src || playerIframe.src === 'about:blank') return;
     playerIframe.contentWindow?.postMessage(
-      JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*'
+      JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), new URL(playerIframe.src).origin
     );
   });
 }

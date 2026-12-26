@@ -14,11 +14,14 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o web-app-bin ./web-app
 
 # Run stage: use a lightweight and secure runner environment
-FROM alpine:3.19
+FROM alpine:3.24
 RUN apk --no-cache add ca-certificates
 
 WORKDIR /app
 COPY --from=builder /app/web-app-bin .
+
+RUN addgroup -S app && adduser -S app -G app
+USER app
 
 # Cloud Run defaults to exposing port 8080
 EXPOSE 8080

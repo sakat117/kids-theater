@@ -14,6 +14,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"kids-theater/internal/httputil"
+	"kids-theater/internal/openobserve"
 	"kids-theater/web-app/repository"
 )
 
@@ -21,6 +22,9 @@ import (
 //
 //go:embed www
 var assets embed.FS
+
+//go:embed assets/icon.png
+var appIcon []byte
 
 func main() {
 	subFS, err := fs.Sub(assets, "www")
@@ -54,6 +58,14 @@ func main() {
 		registerAPIRoutes(mux, repo)
 	}
 
+	// Best-effort local OpenObserve watch telemetry (works even offline)
+	ooClient := openobserve.NewClientFromEnv()
+	watchStream := openobserve.EnvOr("OO_WATCH_STREAM", "kids_watch")
+	if ooClient.Enabled() {
+		log.Printf("OpenObserve watch telemetry enabled (stream: %s)", watchStream)
+	}
+	mux.HandleFunc("POST /api/watch-event", handleAPIWatchEvent(ooClient, watchStream))
+
 	// バックグラウンドでサーバーを起動
 	go func() {
 		if err := http.Serve(listener, mux); err != nil {
@@ -64,6 +76,10 @@ func main() {
 	// Wails v3 アプリケーションの初期化
 	app := application.New(application.Options{
 		Name: "kids-theater",
+		Icon: appIcon,
+		Linux: application.LinuxOptions{
+			ProgramName: "kids-theater",
+		},
 	})
 
 	// メインウィンドウの作成と設定
@@ -261,5 +277,58 @@ func handleAPIDeleteTagCategory(repo repository.Repository) http.HandlerFunc {
 			return
 		}
 		httputil.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	}
+}
+
+type watchEventRequest struct {
+	Action       string   `json:"action"`
+	VideoID      string   `json:"videoId"`
+	Title        string   `json:"title"`
+	Tags         []string `json:"tags"`
+	Categories   []string `json:"categories"`
+	PlaybackMode string   `json:"playbackMode"`
+	RepeatOne    bool     `json:"repeatOne"`
+	DurationSec  int      `json:"durationSec"`
+	Completed    bool     `json:"completed"`
+}
+
+func handleAPIWatchEvent(ooClient *openobserve.Client, stream string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req watchEventRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			httputil.Error(w, http.StatusBadRequest, fmt.Errorf("Invalid JSON: %w", err))
+			return
+		}
+		if req.VideoID == "" || (req.Action != "play_start" && req.Action != "play_end") {
+			httputil.Error(w, http.StatusBadRequest, fmt.Errorf("Invalid watch event"))
+			return
+		}
+
+		if ooClient.Enabled() {
+			rec := map[string]any{
+				"@timestamp":   time.Now().UnixMilli(),
+				"event":        "watch",
+				"action":       req.Action,
+				"videoId":      req.VideoID,
+				"title":        req.Title,
+				"tags":         req.Tags,
+				"categories":   req.Categories,
+				"playbackMode": req.PlaybackMode,
+				"repeatOne":    req.RepeatOne,
+			}
+			if req.Action == "play_end" {
+				rec["durationSec"] = req.DurationSec
+				rec["completed"] = req.Completed
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if err := ooClient.Push(ctx, stream, []map[string]any{rec}); err != nil {
+					log.Printf("OpenObserve watch telemetry skipped: %v", err)
+				}
+			}()
+		}
+
+		w.WriteHeader(http.StatusNoContent)
 	}
 }

@@ -26,7 +26,8 @@ export async function migrateAndSeedDb(): Promise<void> {
             id: ov.id,
             title: ov.title,
             tags: ['移行データ'],
-            createdAt: Date.now()
+            createdAt: Date.now(),
+            localOrigin: true
           });
         }
       }
@@ -40,7 +41,7 @@ export async function migrateAndSeedDb(): Promise<void> {
   const count = await db.videos.count();
   if (count === 0) {
     for (const v of DEFAULT_VIDEOS) {
-      await db.videos.put(v);
+      await db.videos.put({ ...v, localOrigin: true });
     }
   }
 }
@@ -72,8 +73,12 @@ export async function addVideo(videoId: string, titleVal: string, tags: string[]
 
   if (isSyncEnabled()) {
     await apiCreateVideo(videoData);
+  } else {
+    // Added while offline: mark as local-origin so the next sync pushes it.
+    videoData.localOrigin = true;
   }
 
+  await db.deletions.delete(videoId);
   await db.videos.put(videoData);
   return videoData;
 }
@@ -84,6 +89,10 @@ export async function addVideo(videoId: string, titleVal: string, tags: string[]
 export async function deleteVideo(id: string): Promise<void> {
   if (isSyncEnabled()) {
     await apiDeleteVideo(id);
+  } else {
+    // Record a tombstone so the next sync propagates the delete to the
+    // server instead of pulling the stale copy back into the local DB.
+    await db.deletions.put({ videoId: id, deletedAt: Date.now() });
   }
 
   await db.videos.delete(id);

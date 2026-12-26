@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>キッズシアター</title>
+    <link rel="icon" type="image/png" href="./favicon.png">
   <script type="module" crossorigin src="./assets/index.js"></script>
   <link rel="stylesheet" crossorigin href="./assets/index.css">
 </head>
@@ -33,10 +34,20 @@
                 <input type="text" id="search-input" placeholder="動画のタイトルやタグで検索...">
                 <button id="search-clear-btn" class="clear-btn" title="検索をクリア">×</button>
             </div>
-            <button id="play-all-btn" class="play-all-btn" title="現在の絞り込み条件で連続再生" style="display: none;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-                <span>連続再生</span>
-            </button>
+            <div id="play-controls" class="play-controls" style="display: none;">
+                <button id="play-all-btn" class="play-all-btn" title="現在の絞り込み条件で順番に連続再生">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                    <span>連続再生</span>
+                </button>
+                <button id="play-reverse-btn" class="play-mode-btn" title="末尾から逆順に連続再生">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h13l-3-3"/><path d="M21 17H8l3 3"/><path d="M16 7l-3 3"/><path d="M8 17l3-3"/></svg>
+                    <span>逆から</span>
+                </button>
+                <button id="play-shuffle-btn" class="play-mode-btn" title="ランダム順に連続再生">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+                    <span>シャッフル</span>
+                </button>
+            </div>
         </div>
         <div class="category-filter-container">
             <div id="category-filter-list" class="category-filter-list">
@@ -77,6 +88,20 @@
             <div class="player-playlist-info">
                 <span id="player-playlist-title"></span>
                 <span id="player-playlist-position"></span>
+            </div>
+            <div class="player-mode-controls">
+                <button id="player-repeat-btn" class="playlist-mode-btn" title="1曲リピート" aria-pressed="false">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                    <span>1曲リピート</span>
+                </button>
+                <button id="player-reverse-toggle-btn" class="playlist-mode-btn" title="逆順で連続再生" aria-pressed="false">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h13l-3-3"/><path d="M21 17H8l3 3"/><path d="M16 7l-3 3"/><path d="M8 17l3-3"/></svg>
+                    <span>逆順</span>
+                </button>
+                <button id="player-shuffle-toggle-btn" class="playlist-mode-btn" title="シャッフル再生" aria-pressed="false">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+                    <span>シャッフル</span>
+                </button>
             </div>
             <button id="player-next-btn" class="playlist-nav-btn" title="次の動画">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
