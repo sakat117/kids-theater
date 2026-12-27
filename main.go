@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -61,10 +62,11 @@ func main() {
 	// Best-effort local OpenObserve watch telemetry (works even offline)
 	ooClient := openobserve.NewClientFromEnv()
 	watchStream := openobserve.EnvOr("OO_WATCH_STREAM", "kids_watch")
+	watchTagStream := openobserve.EnvOr("OO_WATCH_TAG_STREAM", "kids_watch_tags")
 	if ooClient.Enabled() {
-		log.Printf("OpenObserve watch telemetry enabled (stream: %s)", watchStream)
+		log.Printf("OpenObserve watch telemetry enabled (streams: %s, %s)", watchStream, watchTagStream)
 	}
-	mux.HandleFunc("POST /api/watch-event", handleAPIWatchEvent(ooClient, watchStream))
+	mux.HandleFunc("POST /api/watch-event", handleAPIWatchEvent(ooClient, watchStream, watchTagStream))
 
 	// バックグラウンドでサーバーを起動
 	go func() {
@@ -280,19 +282,61 @@ func handleAPIDeleteTagCategory(repo repository.Repository) http.HandlerFunc {
 	}
 }
 
-type watchEventRequest struct {
-	Action       string   `json:"action"`
-	VideoID      string   `json:"videoId"`
-	Title        string   `json:"title"`
-	Tags         []string `json:"tags"`
-	Categories   []string `json:"categories"`
-	PlaybackMode string   `json:"playbackMode"`
-	RepeatOne    bool     `json:"repeatOne"`
-	DurationSec  int      `json:"durationSec"`
-	Completed    bool     `json:"completed"`
+type watchTagDetail struct {
+	Tag      string `json:"tag"`
+	Category string `json:"category"`
 }
 
-func handleAPIWatchEvent(ooClient *openobserve.Client, stream string) http.HandlerFunc {
+type watchEventRequest struct {
+	Action       string           `json:"action"`
+	WatchID      string           `json:"watchId"`
+	VideoID      string           `json:"videoId"`
+	Title        string           `json:"title"`
+	Tags         []string         `json:"tags"`
+	Categories   []string         `json:"categories"`
+	TagDetails   []watchTagDetail `json:"tagDetails"`
+	PlaybackMode string           `json:"playbackMode"`
+	RepeatOne    bool             `json:"repeatOne"`
+	DurationSec  int              `json:"durationSec"`
+	Completed    bool             `json:"completed"`
+}
+
+func normalizeWatchTagDetails(req watchEventRequest) []watchTagDetail {
+	seen := make(map[string]struct{})
+	var out []watchTagDetail
+	if len(req.TagDetails) > 0 {
+		for _, td := range req.TagDetails {
+			tag := strings.TrimSpace(td.Tag)
+			if tag == "" {
+				continue
+			}
+			if _, ok := seen[tag]; ok {
+				continue
+			}
+			seen[tag] = struct{}{}
+			cat := strings.TrimSpace(td.Category)
+			if cat == "" {
+				cat = "その他"
+			}
+			out = append(out, watchTagDetail{Tag: tag, Category: cat})
+		}
+		return out
+	}
+	for _, raw := range req.Tags {
+		tag := strings.TrimSpace(raw)
+		if tag == "" {
+			continue
+		}
+		if _, ok := seen[tag]; ok {
+			continue
+		}
+		seen[tag] = struct{}{}
+		out = append(out, watchTagDetail{Tag: tag, Category: "その他"})
+	}
+	return out
+}
+
+func handleAPIWatchEvent(ooClient *openobserve.Client, stream, tagStream string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req watchEventRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -305,9 +349,17 @@ func handleAPIWatchEvent(ooClient *openobserve.Client, stream string) http.Handl
 		}
 
 		if ooClient.Enabled() {
+			nowMs := time.Now().UnixMilli()
+			watchID := strings.TrimSpace(req.WatchID)
+			if watchID == "" {
+				watchID = fmt.Sprintf("%s-%d", req.VideoID, nowMs)
+			}
+			tagDetails := normalizeWatchTagDetails(req)
+
 			rec := map[string]any{
-				"@timestamp":   time.Now().UnixMilli(),
+				"@timestamp":   nowMs,
 				"event":        "watch",
+				"watchId":      watchID,
 				"action":       req.Action,
 				"videoId":      req.VideoID,
 				"title":        req.Title,
@@ -320,11 +372,41 @@ func handleAPIWatchEvent(ooClient *openobserve.Client, stream string) http.Handl
 				rec["durationSec"] = req.DurationSec
 				rec["completed"] = req.Completed
 			}
+
+			var tagRecs []map[string]any
+			if tagStream != "" && len(tagDetails) > 0 {
+				tagRecs = make([]map[string]any, 0, len(tagDetails))
+				for _, td := range tagDetails {
+					tr := map[string]any{
+						"@timestamp":   nowMs,
+						"event":        "watch_tag",
+						"watchId":      watchID,
+						"action":       req.Action,
+						"videoId":      req.VideoID,
+						"title":        req.Title,
+						"tag":          td.Tag,
+						"category":     td.Category,
+						"playbackMode": req.PlaybackMode,
+						"repeatOne":    req.RepeatOne,
+					}
+					if req.Action == "play_end" {
+						tr["durationSec"] = req.DurationSec
+						tr["completed"] = req.Completed
+					}
+					tagRecs = append(tagRecs, tr)
+				}
+			}
+
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				if err := ooClient.Push(ctx, stream, []map[string]any{rec}); err != nil {
 					log.Printf("OpenObserve watch telemetry skipped: %v", err)
+				}
+				if len(tagRecs) > 0 {
+					if err := ooClient.Push(ctx, tagStream, tagRecs); err != nil {
+						log.Printf("OpenObserve watch tag telemetry skipped: %v", err)
+					}
 				}
 			}()
 		}

@@ -3,7 +3,8 @@ import {
   isSyncEnabled,
   syncWithServer,
   sendWatchEvent,
-  type WatchEventPayload
+  type WatchEventPayload,
+  type WatchTagDetail
 } from './api';
 import {
   migrateAndSeedDb,
@@ -50,10 +51,12 @@ let playlistWatchdog: number | null = null;
 let advancingPlaylist: boolean = false;
 
 interface ActiveWatchSession {
+  watchId: string;
   video: Video;
   startedAt: number;
   playbackMode: WatchEventPayload['playbackMode'];
   repeatOne: boolean;
+  tagDetails: WatchTagDetail[];
 }
 let activeWatchSession: ActiveWatchSession | null = null;
 
@@ -575,29 +578,52 @@ function getCurrentPlaybackMode(): WatchEventPayload['playbackMode'] {
   return 'continuous';
 }
 
-function getCategoriesForVideo(v: Video): string[] {
-  const set = new Set<string>();
+function getTagDetailsForVideo(v: Video): WatchTagDetail[] {
+  const seen = new Set<string>();
+  const out: WatchTagDetail[] = [];
   if (v.tags && v.tags.length > 0) {
-    v.tags.forEach(t => set.add(tagToCategoryMap.get(t) || 'その他'));
+    v.tags.forEach(raw => {
+      const tag = raw.trim();
+      if (!tag || seen.has(tag)) return;
+      seen.add(tag);
+      out.push({
+        tag,
+        category: tagToCategoryMap.get(tag) || 'その他',
+      });
+    });
   }
-  return Array.from(set);
+  return out;
+}
+
+function generateWatchId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function startWatchSession(v: Video): void {
   flushWatchSession(false);
   const mode = getCurrentPlaybackMode();
+  const watchId = generateWatchId();
+  const tagDetails = getTagDetailsForVideo(v);
+  const categories = Array.from(new Set(tagDetails.map(item => item.category)));
   activeWatchSession = {
+    watchId,
     video: v,
     startedAt: Date.now(),
     playbackMode: mode,
     repeatOne,
+    tagDetails,
   };
   sendWatchEvent({
     action: 'play_start',
+    watchId,
     videoId: v.id,
     title: v.title,
     tags: v.tags || [],
-    categories: getCategoriesForVideo(v),
+    categories,
+    tagDetails,
     playbackMode: mode,
     repeatOne,
   });
@@ -608,12 +634,15 @@ function flushWatchSession(completed: boolean): void {
   const s = activeWatchSession;
   activeWatchSession = null;
   const durationSec = Math.max(0, Math.round((Date.now() - s.startedAt) / 1000));
+  const categories = Array.from(new Set(s.tagDetails.map(item => item.category)));
   sendWatchEvent({
     action: 'play_end',
+    watchId: s.watchId,
     videoId: s.video.id,
     title: s.video.title,
     tags: s.video.tags || [],
-    categories: getCategoriesForVideo(s.video),
+    categories,
+    tagDetails: s.tagDetails,
     playbackMode: s.playbackMode,
     repeatOne: s.repeatOne,
     durationSec,
@@ -651,8 +680,10 @@ function updatePlaylistBar(): void {
   }
 
   if (playerRepeatBtn) {
-    playerRepeatBtn.classList.toggle('active', repeatOne);
-    playerRepeatBtn.setAttribute('aria-pressed', String(repeatOne));
+    playerRepeatBtn.style.display = 'none';
+    playerRepeatBtn.disabled = true;
+    playerRepeatBtn.classList.remove('active');
+    playerRepeatBtn.setAttribute('aria-pressed', 'false');
   }
   if (playerReverseToggleBtn) {
     playerReverseToggleBtn.style.display = isPlaylist ? 'inline-flex' : 'none';
@@ -720,9 +751,10 @@ function playPrevInPlaylist(): void {
 }
 
 function toggleRepeatOne(): void {
-  repeatOne = !repeatOne;
+  // 1曲リピートモード封印中
+  repeatOne = false;
   if (activeWatchSession) {
-    activeWatchSession.repeatOne = repeatOne;
+    activeWatchSession.repeatOne = false;
   }
   updatePlaylistBar();
 }

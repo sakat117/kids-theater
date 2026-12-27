@@ -223,12 +223,19 @@ export async function syncWithServer(): Promise<SyncResult> {
 
 // ---- Watch Telemetry (Local OpenObserve via Go backend) ----
 
+export interface WatchTagDetail {
+  tag: string;
+  category: string;
+}
+
 export interface WatchEventPayload {
   action: 'play_start' | 'play_end';
+  watchId?: string;
   videoId: string;
   title: string;
   tags: string[];
   categories: string[];
+  tagDetails?: WatchTagDetail[];
   playbackMode: 'single' | 'continuous' | 'reverse' | 'shuffle';
   repeatOne: boolean;
   durationSec?: number;
