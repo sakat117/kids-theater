@@ -13,8 +13,8 @@ This file contains the system architecture, file layouts, build pipelines, and m
   - **Local HTTP Server**: Runs on `127.0.0.1:18080` (falls back to a dynamic port if bound). Necessary to bypass YouTube embed referrer restrictions (prevents "Error 153").
   - **API endpoints**: `/api/videos`, `/api/tag-categories` (backed by Firestore).
 - **Database**:
-  - **Primary**: Google Cloud Firestore (native mode, project `your-gcp-project-id`). Collections: `videos` (doc ID = YouTube ID) and `tag_categories` (doc ID = tag name).
-  - **Cache**: IndexedDB (Dexie.js) for offline-first browsing
+  - **Primary (Optional Cloud Sync)**: Google Cloud Firestore (native mode, configured via `FIRESTORE_PROJECT_ID` in `.env` or environment). Collections: `videos` (doc ID = YouTube ID) and `tag_categories` (doc ID = tag name).
+  - **Local / Standalone**: IndexedDB (Dexie.js) for offline-first and zero-cloud standalone browsing.
 - **Frontend**:
   - **Vite + TypeScript + Vanilla JS**: Ultra-fast pure scripting configuration without external frameworks (React/Vue).
   - **Styling**: Vanilla CSS (Indigo/Slate palette, premium gradients, micro-animations).
@@ -130,9 +130,9 @@ apply the same policy on the `decide-policy` signal.
    - Failed code guesses are metered by `loginGuard` (5 per IP per 10 min). Keep it per-IP only: a global cap would let an attacker lock the owner out of their own panel.
    - `clientIP` must read the **last** entry of `X-Forwarded-For`. Cloud Run's front end appends the peer address, so the first entry is attacker-controlled and spoofable.
    - Do not remove this middleware or replace it with an IP allow-list: mobile carrier IPs rotate and Cloud Run has no native IP filtering. Keep `ACCESS_TOKEN` out of the repository.
-9. **Web Admin Title Autofill (YouTube Data API v3)**:
+9. **Web Admin Title Autofill (YouTube Data API v3 & Official oEmbed)**:
    - In `web-app`, entering a YouTube URL in the add-video form fetches the title via `GET /videos/title?url=...` (JSON `{videoId, title}`) and fills the title input (user-typed titles are never overwritten).
-   - `internal/youtube.FetchTitle` prefers the Data API when the `YOUTUBE_API_KEY` env var is set and falls back to watch-page scraping otherwise (no key = previous behaviour, also used by `POST /videos`).
+   - `internal/youtube.FetchTitle` prefers the Data API when the `YOUTUBE_API_KEY` env var is set and falls back to YouTube's official `oEmbed` endpoint (`https://www.youtube.com/oembed`) otherwise (never scrape HTML watch pages).
    - Provide the key via `TF_VAR_youtube_api_key` or `terraform/terraform.tfvars`, then `make tf-apply` (injected as a Cloud Run env var). Never commit the key.
 10. **Security Event Logging (Cloud Logging -> OpenObserve)**:
    - Device-lock events (unlock, reject_code, reject_key, reject_ua, throttled, denied) are emitted by `logSecurityEvent` in `web-app/main.go` as single-line JSON on stdout so Cloud Logging parses them into `jsonPayload`. Never log `ACCESS_TOKEN` or a submitted code.
@@ -140,6 +140,7 @@ apply the same policy on the `decide-policy` signal.
    - OpenObserve credentials live in `~/.config/kids-theater/ingest.env` (outside the repository), never commit them.
 11. **GCP Free Tier / Region Lock (`us-central1`) & Terraform IaC**:
     - Infrastructure is defined in `terraform/` (`make tf-plan` / `make tf-apply`). Keep all GCP resources (Cloud Run, Firestore `(default)`, Artifact Registry, Cloud Build staging GCS bucket) in **`us-central1`** to stay within Always Free quotas (Cloud Run 1 GiB/mo internet egress is North America only; GCS Always Free is `us-central1`/`us-east1`/`us-west1` single-region only).
-    - Always deploy via `make deploy-web` (passes `--region=us-central1 --gcs-source-staging-dir=gs://run-sources-your-gcp-project-id-us-central1/cloudbuild-source`) so `gcloud builds submit` does not recreate a `US` multi-region `*_cloudbuild` bucket.
+    - Always deploy via `make deploy-web` (passes `--region=us-central1 --gcs-source-staging-dir=gs://run-sources-$(PROJECT_ID)-us-central1/cloudbuild-source`) so `gcloud builds submit` does not recreate a `US` multi-region `*_cloudbuild` bucket.
+    - Keep personal `FIRESTORE_PROJECT_ID` in gitignored `.env` (and `terraform/terraform.tfvars`), never hardcoded in tracked files.
     - Keep the Artifact Registry cleanup policy (`delete-untagged` + `keep-latest-tagged`) on `cloud-run-source-deploy` to stay under 0.5 GB/mo.
     - Never commit `terraform/terraform.tfvars` or `terraform/*.tfstate*` (they contain `ACCESS_TOKEN`).

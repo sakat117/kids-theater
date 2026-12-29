@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -140,11 +141,6 @@ func getUniqueCategories(extra ...string) []string {
 	return list
 }
 
-// Firestore defaults
-const (
-	defaultFirestoreProject = "your-gcp-project-id"
-)
-
 func init() {
 	// Parse templates with custom functions
 	var err error
@@ -165,21 +161,14 @@ func init() {
 	if err != nil {
 		log.Fatalf("Failed to parse templates: %v", err)
 	}
-
-	ctx := context.Background()
-
-	initFirestoreRepo(ctx)
 }
 
 func initFirestoreRepo(ctx context.Context) {
-	projectID := os.Getenv("FIRESTORE_PROJECT_ID")
-	if projectID == "" {
-		projectID = defaultFirestoreProject
-	}
+	projectID := repository.ResolveProjectID("", true)
 
 	fsRepo, err := repository.NewFirestoreRepository(ctx, projectID)
 	if err != nil {
-		log.Fatalf("Failed to create Firestore repository: %v", err)
+		log.Fatalf("Failed to create Firestore repository (set FIRESTORE_PROJECT_ID or GOOGLE_CLOUD_PROJECT): %v", err)
 	}
 
 	log.Printf("Connected to Firestore: %s", projectID)
@@ -187,6 +176,8 @@ func initFirestoreRepo(ctx context.Context) {
 }
 
 func main() {
+	initFirestoreRepo(context.Background())
+
 	mux := http.NewServeMux()
 
 	// Static files routing (serves static/style.css from embedded file system)
@@ -213,6 +204,13 @@ func main() {
 	mux.HandleFunc("GET /tags/list", handleTagsList)
 	mux.HandleFunc("POST /tags", handleAddTag)
 
+	// Health check endpoint (exempt from device lock, zero Firestore reads)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+
 	// Device lock entry point (paste the access code instead of a long URL)
 	mux.HandleFunc("GET /login", handleLoginForm)
 	mux.HandleFunc("POST /login", handleLoginSubmit)
@@ -224,15 +222,54 @@ func main() {
 	}
 
 	if accessToken() == "" {
-		log.Printf("Device lock disabled (ACCESS_TOKEN not set) - the portal is PUBLIC")
+		if os.Getenv("K_SERVICE") != "" {
+			log.Printf("WARNING: Device lock disabled on Cloud Run (ACCESS_TOKEN not set) - the admin portal is PUBLIC!")
+		} else {
+			log.Printf("Device lock disabled (ACCESS_TOKEN not set) - local development mode")
+		}
 	} else {
 		log.Printf("Device lock enabled - only devices holding the access cookie may connect")
 	}
 
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           securityMiddleware(deviceLock(mux)),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
 	log.Printf("Server listening on port %s", port)
-	if err := http.ListenAndServe(":"+port, deviceLock(mux)); err != nil {
+	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("Server failed to start: %v", err)
 	}
+}
+
+// securityMiddleware sets standard defensive HTTP headers, caps request body
+// sizes, and blocks cross-site state-changing requests (CSRF defense-in-depth).
+func securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+				http.Error(w, "403 Forbidden: cross-site request blocked", http.StatusForbidden)
+				return
+			}
+			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && r.Host != "" {
+				u, err := url.Parse(origin)
+				if err != nil || !strings.EqualFold(u.Host, r.Host) {
+					http.Error(w, "403 Forbidden: origin mismatch", http.StatusForbidden)
+					return
+				}
+			}
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }
 
 // --- Device lock -----------------------------------------------------------
@@ -303,6 +340,12 @@ func deviceLock(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := accessToken()
 		if token == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// The health check and login form must be reachable before a cookie exists.
+		if r.URL.Path == "/healthz" {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Linux GTK4 & WebKitGTK headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
+
+      - name: Build Frontend (TypeScript & Vite)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Vet & Unit Test Go Packages
+        run: |
+          go vet ./...
+          go test -race -v ./internal/... ./web-app/...
+
+      - name: Build Desktop Binary & Web Admin Binary
+        run: |
+          go build -o kids-theater .
+          CGO_ENABLED=0 go build -o web-app-bin ./web-app

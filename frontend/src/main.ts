@@ -1,6 +1,7 @@
 import { type Video } from './db';
 import {
   isSyncEnabled,
+  probeBackendStatus,
   syncWithServer,
   sendWatchEvent,
   type WatchEventPayload,
@@ -153,6 +154,9 @@ async function triggerSync(): Promise<any> {
 
 // Database Initialization & Seeding
 async function initDb(): Promise<void> {
+  await probeBackendStatus();
+  updateHeaderSyncBtnVisibility();
+
   await migrateAndSeedDb();
   await loadVideos();
 
@@ -548,7 +552,7 @@ async function ensurePlayer(): Promise<any> {
     new Promise((resolve) => {
       new window.YT.Player('player-iframe', {
         host: 'https://www.youtube-nocookie.com',
-        playerVars: { rel: 0, modestbranding: 1, autoplay: 1 },
+        playerVars: { rel: 0, autoplay: 1 },
         events: {
           onReady: (e: any) => resolve(e.target),
           onStateChange: onPlayerStateChange
@@ -707,7 +711,7 @@ function loadVideoIntoPlayer(v: Video): void {
   if (ytPlayer) {
     ytPlayer.loadVideoById(v.id);
   } else if (playerIframe) {
-    playerIframe.src = `https://www.youtube-nocookie.com/embed/${v.id}?rel=0&autoplay=1&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
+    playerIframe.src = `https://www.youtube-nocookie.com/embed/${v.id}?rel=0&autoplay=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
   }
 }
 
@@ -734,7 +738,7 @@ function replayCurrentVideo(): void {
   if (ytPlayer && typeof ytPlayer.loadVideoById === 'function') {
     ytPlayer.loadVideoById(v.id);
   } else if (playerIframe) {
-    playerIframe.src = `https://www.youtube-nocookie.com/embed/${v.id}?rel=0&autoplay=1&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
+    playerIframe.src = `https://www.youtube-nocookie.com/embed/${v.id}?rel=0&autoplay=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
   }
 }
 
@@ -878,7 +882,7 @@ async function openPlayer(videoId: string, options?: { continuous?: boolean; ord
     }
     const targetId = currentVideo ? currentVideo.id : videoId;
     if (playerIframe) {
-      playerIframe.src = `https://www.youtube-nocookie.com/embed/${targetId}?rel=0&autoplay=1&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
+      playerIframe.src = `https://www.youtube-nocookie.com/embed/${targetId}?rel=0&autoplay=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
     }
   }
 }
@@ -1276,7 +1280,7 @@ window.addEventListener('beforeunload', () => {
 });
 
 // Watch the raw iframe postMessage stream as well, so the next video starts
-// even when the IFrame API never loads (e.g. www.youtube.com blocked in hosts).
+// even when the external IFrame widget script fails to load or times out.
 // The embed player posts JSON strings; the official widget parses them, so do the same.
 window.addEventListener('message', (e: MessageEvent) => {
   if (!e.origin || !e.origin.includes('youtube')) return;

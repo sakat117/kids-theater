@@ -1,4 +1,4 @@
-import { type Video, type TagCategory } from './db';
+import { db, type Video, type TagCategory } from './db';
 
 // Base URL for the local backend API server
 const API_BASE = window.location.origin;
@@ -8,13 +8,31 @@ export interface SyncConfig {
   enabled: boolean;
 }
 
+let backendSyncAvailable = false;
+
+export async function probeBackendStatus(): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE}/api/status`);
+    if (!res.ok) {
+      backendSyncAvailable = false;
+      return false;
+    }
+    const data = await res.json();
+    backendSyncAvailable = Boolean(data && data.syncAvailable);
+    return backendSyncAvailable;
+  } catch {
+    backendSyncAvailable = false;
+    return false;
+  }
+}
+
 export function getSyncConfig(): SyncConfig {
   const stored = localStorage.getItem('yt_sync_enabled') ?? localStorage.getItem('yt_bq_enabled');
   return { enabled: stored !== 'false' };
 }
 
 export function isSyncEnabled(): boolean {
-  return getSyncConfig().enabled;
+  return backendSyncAvailable && getSyncConfig().enabled;
 }
 
 // ---- Videos ----
@@ -132,7 +150,6 @@ export async function syncWithServer(): Promise<SyncResult> {
   const apiTagCategories = await fetchTagCategories();
 
   // 2. Fetch local IndexedDB data
-  const { db } = await import('./db');
   const localVideos = await db.videos.toArray();
 
   // 3. Build API maps

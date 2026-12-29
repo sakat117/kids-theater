@@ -4,12 +4,12 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -33,10 +33,14 @@ func main() {
 		log.Fatalf("failed to create sub filesystem: %v", err)
 	}
 
-	// Repository for API endpoints (Firestore)
+	// Repository for API endpoints (optional Firestore cloud sync)
 	repo, err := initRepo()
 	if err != nil {
-		log.Printf("Database not available, API endpoints disabled: %v", err)
+		if errors.Is(err, repository.ErrProjectNotConfigured) {
+			log.Printf("Firestore not configured (FIRESTORE_PROJECT_ID unset); running in standalone local mode")
+		} else {
+			log.Printf("Database not available, running in standalone local mode: %v", err)
+		}
 	}
 
 	// 固定ポート 18080 を優先してローカルHTTPサーバーを起動
@@ -53,6 +57,9 @@ func main() {
 	// HTTPサーバー
 	mux := http.NewServeMux()
 	mux.Handle("/", http.FileServer(http.FS(subFS)))
+	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
+		httputil.JSON(w, http.StatusOK, map[string]bool{"syncAvailable": repo != nil})
+	})
 
 	// Database API routes
 	if repo != nil {
@@ -68,9 +75,14 @@ func main() {
 	}
 	mux.HandleFunc("POST /api/watch-event", handleAPIWatchEvent(ooClient, watchStream, watchTagStream))
 
+	srv := &http.Server{
+		Handler:           localAPIGuard(port, mux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
 	// バックグラウンドでサーバーを起動
 	go func() {
-		if err := http.Serve(listener, mux); err != nil {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("HTTP server stopped: %v", err)
 		}
 	}()
@@ -113,10 +125,9 @@ func main() {
 
 func initRepo() (repository.Repository, error) {
 	ctx := context.Background()
-
-	projectID := os.Getenv("FIRESTORE_PROJECT_ID")
+	projectID := repository.ResolveProjectID("", false)
 	if projectID == "" {
-		projectID = "your-gcp-project-id"
+		return nil, repository.ErrProjectNotConfigured
 	}
 	fsRepo, err := repository.NewFirestoreRepository(ctx, projectID)
 	if err != nil {
@@ -124,6 +135,36 @@ func initRepo() (repository.Repository, error) {
 	}
 	log.Printf("Connected to Firestore: %s", projectID)
 	return fsRepo, nil
+}
+
+// localAPIGuard prevents drive-by cross-origin requests from external websites
+// open in a browser on the same machine from invoking state-changing endpoints
+// on the local 127.0.0.1 HTTP server.
+func localAPIGuard(port int, next http.Handler) http.Handler {
+	allowedLocalhost := fmt.Sprintf("http://localhost:%d", port)
+	allowedLoopback := fmt.Sprintf("http://127.0.0.1:%d", port)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			switch r.Method {
+			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+				if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+					http.Error(w, "403 Forbidden: cross-site request blocked", http.StatusForbidden)
+					return
+				}
+				if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" &&
+					origin != allowedLocalhost && origin != allowedLoopback {
+					http.Error(w, "403 Forbidden: invalid origin", http.StatusForbidden)
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func registerAPIRoutes(mux *http.ServeMux, repo repository.Repository) {

@@ -1,5 +1,6 @@
 # Copy to terraform.tfvars (gitignored) and fill in your local values.
-project_id   = "your-gcp-project-id"
-region       = "us-central1"
-access_token = ""
-device_ua    = "iPhone"
+project_id      = "your-gcp-project-id"
+region          = "us-central1"
+access_token    = ""
+device_ua       = "" # Optional: e.g. "iPhone"
+youtube_api_key = "" # Optional: falls back to YouTube oEmbed if empty

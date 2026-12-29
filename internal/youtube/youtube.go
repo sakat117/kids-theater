@@ -1,6 +1,5 @@
 // Package youtube provides utility functions for YouTube video ID extraction
-// and title fetching. This is the single source of truth for YouTube-related
-// operations in the codebase.
+// and title fetching using official YouTube endpoints (Data API v3 and oEmbed).
 package youtube
 
 import (
@@ -14,33 +13,44 @@ import (
 	"time"
 )
 
+var (
+	dataAPIBaseURL = "https://www.googleapis.com/youtube/v3/videos"
+	oEmbedBaseURL  = "https://www.youtube.com/oembed"
+	httpClient     = &http.Client{Timeout: 5 * time.Second}
+)
+
+// isValidID reports whether s is a valid 11-character YouTube video ID.
+func isValidID(s string) bool {
+	if len(s) != 11 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // ExtractID extracts an 11-character YouTube video ID from various URL formats
-// (watch, short link, embed) or returns the input unchanged if it's already a
-// valid 11-character ID. Returns empty string if no valid ID can be found.
+// (watch, short link, embed, shorts) or returns the input unchanged if it is
+// already a valid 11-character ID. Returns empty string if no valid ID is found.
 func ExtractID(input string) string {
 	input = strings.TrimSpace(input)
-	if len(input) == 11 {
+	if isValidID(input) {
 		return input
 	}
-	// Normal watch URLs
-	if idx := strings.Index(input, "v="); idx != -1 {
-		id := input[idx+2:]
-		if len(id) >= 11 {
-			return id[:11]
-		}
-	}
-	// Short URLs (youtu.be/xxx)
-	if idx := strings.Index(input, "youtu.be/"); idx != -1 {
-		id := input[idx+9:]
-		if len(id) >= 11 {
-			return id[:11]
-		}
-	}
-	// Embed URLs (youtube.com/embed/xxx)
-	if idx := strings.Index(input, "embed/"); idx != -1 {
-		id := input[idx+6:]
-		if len(id) >= 11 {
-			return id[:11]
+
+	for _, marker := range []string{"v=", "youtu.be/", "embed/", "shorts/"} {
+		if idx := strings.Index(input, marker); idx != -1 {
+			rest := input[idx+len(marker):]
+			if len(rest) >= 11 && isValidID(rest[:11]) {
+				// Ensure the 12th character (if any) is a URL delimiter, not part of a longer token.
+				if len(rest) == 11 || strings.ContainsRune("&?/#", rune(rest[11])) {
+					return rest[:11]
+				}
+			}
 		}
 	}
 	return ""
@@ -48,24 +58,29 @@ func ExtractID(input string) string {
 
 // FetchTitle returns the title of a YouTube video. When YOUTUBE_API_KEY is set
 // it uses the YouTube Data API v3; otherwise (or on API failure) it falls back
-// to scraping the watch page. Returns empty string if the title cannot be fetched.
+// to YouTube's official public oEmbed endpoint. Returns empty string if the
+// title cannot be fetched.
 func FetchTitle(videoID string) string {
+	if !isValidID(videoID) {
+		return ""
+	}
 	if apiKey := strings.TrimSpace(os.Getenv("YOUTUBE_API_KEY")); apiKey != "" {
 		if title := fetchTitleAPI(apiKey, videoID); title != "" {
 			return title
 		}
 	}
-	return fetchTitleScrape(videoID)
+	return fetchTitleOEmbed(videoID)
 }
 
 // fetchTitleAPI fetches the video title via the YouTube Data API v3 videos endpoint.
 func fetchTitleAPI(apiKey, videoID string) string {
-	client := &http.Client{Timeout: 5 * time.Second}
 	endpoint := fmt.Sprintf(
-		"https://www.googleapis.com/youtube/v3/videos?part=snippet&id=%s&key=%s",
-		url.QueryEscape(videoID), url.QueryEscape(apiKey),
+		"%s?part=snippet&id=%s&key=%s",
+		dataAPIBaseURL,
+		url.QueryEscape(videoID),
+		url.QueryEscape(apiKey),
 	)
-	resp, err := client.Get(endpoint)
+	resp, err := httpClient.Get(endpoint)
 	if err != nil {
 		return ""
 	}
@@ -90,37 +105,24 @@ func fetchTitleAPI(apiKey, videoID string) string {
 	return strings.TrimSpace(payload.Items[0].Snippet.Title)
 }
 
-// fetchTitleScrape scrapes the video title from YouTube's watch page by parsing
-// the <title> tag. Returns empty string if the page cannot be fetched or parsed.
-func fetchTitleScrape(videoID string) string {
-	client := &http.Client{Timeout: 5 * time.Second}
+// fetchTitleOEmbed fetches the video title via YouTube's official oEmbed JSON endpoint.
+func fetchTitleOEmbed(videoID string) string {
 	watchURL := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
-	req, err := http.NewRequest("GET", watchURL, nil)
-	if err != nil {
-		return ""
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
-	resp, err := client.Do(req)
+	endpoint := fmt.Sprintf("%s?url=%s&format=json", oEmbedBaseURL, url.QueryEscape(watchURL))
+	resp, err := httpClient.Get(endpoint)
 	if err != nil {
 		return ""
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
 
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024)) // Read first 128KB
-	if err != nil {
+	var payload struct {
+		Title string `json:"title"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
 		return ""
 	}
-	body := string(bodyBytes)
-
-	titleStart := strings.Index(body, "<title>")
-	if titleStart == -1 {
-		return ""
-	}
-	titleEnd := strings.Index(body, "</title>")
-	if titleEnd == -1 || titleEnd <= titleStart {
-		return ""
-	}
-	rawTitle := body[titleStart+7 : titleEnd]
-	rawTitle = strings.TrimSuffix(rawTitle, " - YouTube")
-	return strings.TrimSpace(rawTitle)
+	return strings.TrimSpace(payload.Title)
 }

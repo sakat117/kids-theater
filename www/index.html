@@ -76,8 +76,10 @@
 
 <!-- Player Overlay -->
 <div id="player-overlay" class="overlay">
-    <button class="close-player" id="close-player-btn">×</button>
     <div class="player-wrapper">
+        <div class="player-top-bar">
+            <button class="close-player" id="close-player-btn" title="プレイヤーを閉じる" aria-label="プレイヤーを閉じる">×</button>
+        </div>
         <div class="player-container" id="player-container">
             <iframe id="player-iframe" src="about:blank" allow="autoplay; encrypted-media; gyroscope; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
         </div>

@@ -3,6 +3,8 @@ data "google_project" "current" {
 }
 
 # 1. Cloud Build / Cloud Run source staging bucket (single-region us-central1 for GCS Always Free)
+# trivy:ignore:AVD-GCP-0066 Cloud KMS CMEK is a paid service and intentionally omitted to stay within GCP Always Free tier (Google-managed encryption is enabled by default).
+# trivy:ignore:AVD-GCP-0078 Ephemeral 7-day Cloud Build staging bucket; object versioning would retain old tarballs against the 5 GB Always Free cap.
 resource "google_storage_bucket" "cloudbuild_staging" {
   name                        = "run-sources-${var.project_id}-${var.region}"
   location                    = upper(var.region)
@@ -114,8 +116,8 @@ resource "google_cloud_run_v2_service" "kids_theater_admin" {
       }
 
       env {
-        name  = "BACKEND"
-        value = "firestore"
+        name  = "FIRESTORE_PROJECT_ID"
+        value = var.project_id
       }
 
       dynamic "env" {

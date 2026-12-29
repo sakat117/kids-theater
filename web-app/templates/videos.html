@@ -106,7 +106,7 @@
 
 {{define "video-item"}}
 <div class="video-item" id="video-{{.ID}}">
-    <img class="video-thumbnail" src="https://i.ytimg.com/vi/{{.ID}}/hqdefault.jpg" alt="thumbnail" onerror="this.src='https://images.unsplash.com/photo-1611162617213-7d7a39e9b1d7?w=100&auto=format&fit=crop&q=60'">
+    <img class="video-thumbnail" src="https://i.ytimg.com/vi/{{.ID}}/hqdefault.jpg" alt="thumbnail" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22120%22 height=%2268%22 viewBox=%220 0 120 68%22%3E%3Crect width=%22120%22 height=%2268%22 fill=%22%231e293b%22/%3E%3Cpolygon points=%2250,22 50,46 74,34%22 fill=%22%2364748b%22/%3E%3C/svg%3E'">
     <div class="video-details">
         <div class="video-title" title="{{.Title}}">{{.Title}}</div>
         <div class="video-tags">

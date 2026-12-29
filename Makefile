@@ -1,7 +1,13 @@
-.PHONY: all build build-frontend build-backend run dev clean ingest-security tf-plan tf-apply scan sast
+.PHONY: all build build-frontend build-backend run dev clean ingest-security tf-plan tf-apply scan sast test
+
+-include .env
 
 # Resolve gcloud CLI location dynamically
 GCLOUD := $(shell which gcloud 2>/dev/null || echo "$$HOME/google-cloud-sdk/bin/gcloud")
+
+# Resolve GCP project & region from .env or active gcloud configuration
+PROJECT_ID ?= $(or $(FIRESTORE_PROJECT_ID),$(shell $(GCLOUD) config get-value project 2>/dev/null))
+REGION ?= us-central1
 
 # Resolve trivy location dynamically (PATH first, then ~/.local/bin)
 TRIVY := $(shell command -v trivy 2>/dev/null || echo "$$HOME/.local/bin/trivy")
@@ -46,9 +52,10 @@ run-web:
 # 注意: --allow-unauthenticated は「Cloud Run の入口」を公開するだけで、
 # アプリ側の ACCESS_TOKEN によるデバイスロックが有効なら実質的な防御になる。
 deploy-web:
-	@echo "=== Deploying Web Portal to GCP Cloud Run ==="
-	$(GCLOUD) builds submit --config cloudbuild.yaml --region=us-central1 --gcs-source-staging-dir=gs://run-sources-your-gcp-project-id-us-central1/cloudbuild-source
-	$(GCLOUD) run deploy kids-theater-admin --image us-central1-docker.pkg.dev/your-gcp-project-id/cloud-run-source-deploy/kids-theater-admin:latest --region us-central1 --port 8080 --allow-unauthenticated --max-instances 1
+	@test -n "$(PROJECT_ID)" || (echo "PROJECT_ID is required: set FIRESTORE_PROJECT_ID in .env or configure gcloud project"; exit 1)
+	@echo "=== Deploying Web Portal to GCP Cloud Run (project: $(PROJECT_ID), region: $(REGION)) ==="
+	$(GCLOUD) builds submit --config cloudbuild.yaml --project=$(PROJECT_ID) --region=$(REGION) --substitutions=_REGION=$(REGION) --gcs-source-staging-dir=gs://run-sources-$(PROJECT_ID)-$(REGION)/cloudbuild-source
+	$(GCLOUD) run deploy kids-theater-admin --project=$(PROJECT_ID) --image $(REGION)-docker.pkg.dev/$(PROJECT_ID)/cloud-run-source-deploy/kids-theater-admin:latest --region $(REGION) --port 8080 --allow-unauthenticated --max-instances 1 --update-env-vars FIRESTORE_PROJECT_ID=$(PROJECT_ID)
 
 # 8. デバイスロック用トークンの生成 (標準出力に表示)
 #    小文字英数字のみ・紛らわしい 0/1/l/o を除外・ハイフンなし (80bit)
@@ -102,10 +109,13 @@ clean:
 	rm -f web-app-bin
 	rm -rf www/assets/*
 
-# 14. Trivy セキュリティスキャン (依存 CVE・シークレット・IaC 誤設定)
+# 14. Trivy セキュリティスキャン (依存 CVE・シークレット・IaC 誤設定; Git 管理外のローカル秘密ファイルは除外)
 scan:
 	@test -x "$(TRIVY)" || (echo "trivy not found: expected at $(TRIVY)"; exit 1)
-	$(TRIVY) fs --scanners vuln,secret,misconfig .
+	$(TRIVY) fs --scanners vuln,secret,misconfig \
+		--skip-dirs .crush,terraform/.terraform,frontend/node_modules \
+		--skip-files .env,terraform/terraform.tfvars,terraform/terraform.tfstate,terraform/terraform.tfstate.backup,gcp-bq-key.json \
+		.
 
 # 15. Semgrep SAST スキャン (Go/TS のコードレベル脆弱性パターン)
 #     use-tls / cookie-missing-secure は除外: TLS は Cloud Run プラットフォーム側で終端され、
@@ -116,3 +126,7 @@ sast:
 		--exclude-rule go.lang.security.audit.net.use-tls.use-tls \
 		--exclude-rule go.lang.security.audit.net.cookie-missing-secure.cookie-missing-secure \
 		--exclude www --exclude frontend/node_modules --exclude frontend/dist .
+
+# 16. ユニットテストの実行
+test:
+	go test -v ./internal/... ./web-app/...

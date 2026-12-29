@@ -45,7 +45,8 @@ gcp-bq-key.json
 
 # Environment variables
 .env
-.env.local
+.env.*
+!.env.example
 
 # Database files (SQLite, etc.)
 *.db

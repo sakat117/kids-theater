@@ -1,193 +1,152 @@
-# YouTube Kids Portal (キッズ専用セーフYouTubeポータル)
+# Kids Theater (キッズ専用セーフ動画ポータル)
 
-親が許可した特定のYouTube動画のみを、子供が安全かつ余計な誘惑なしで視聴できるようにするための、Wails v3 (Go) ベースの軽量な**ローカル完結型セーフポータルアプリケーション**です。
-
----
-
-## 1. 開発の背景と経緯
-
-### 課題
-* **無制限な視聴の防止:** 子供がPCでYouTubeのメインサイト（`youtube.com`）にアクセスし、時間制限なく動画を見続けてしまうのを防ぎたい。
-* **特定の動画のみの許可:** 単にYouTubeを全面禁止するのではなく、教育コンテンツや親が事前に許可した特定の動画だけは見せられるようにしたい。
-* **回避手段の無効化:** 拡張機能やプロキシを使ったフィルタリングは、子供がシークレットモードや別ブラウザを使って容易に回避してしまう。
-* **規約違反・容量問題の回避:** `yt-dlp` などで動画をローカルに直接ダウンロードする方法は、YouTubeの利用規約（ToS）に抵触し、ディスク容量も圧迫するため避けたい。
-
-### 解決策
-1. **ホストレベルでのブロック:** `/etc/hosts` を設定し、`youtube.com` や `youtu.be` などの主要ドメインをローカルホスト（`127.0.0.1`）にリダイレクトして完全遮断する。
-2. **ストリーミング＆埋め込みドメインの開放:** 動画データの配信用ドメインである `googlevideo.com` および埋め込み用ドメインである `youtube-nocookie.com` はブロック対象から除外する。
-3. **専用ポータルの構築:** 遮断されたYouTube本体の代わりに、許可された動画のみを `youtube-nocookie.com` で iframe 埋め込み表示する、親管理機能付きのローカルWebアプリケーションを提供する。
+保護者が選んだ特定の YouTube 動画だけを、子どもが関連動画や検索窓などの誘惑なしに安心して視聴できるようにするための、**Wails v3 (Go) + TypeScript** 製の軽量デスクトップアプリケーション（および任意のスマホ管理用 Web ポータル）です。
 
 ---
 
-## 2. システムの仕組みと技術スタック
+## 特徴
 
-本アプリケーションは、外部サーバーに一切依存せず、プライバシーに配慮した**完全ローカル完結型**の設計となっています。以前の Tauri (Rust) 構成から、ビルドが劇的に軽量かつ高速な **Wails v3 (Go)** 構成へと移行しました。
-
-### 技術スタック
-* **フロントエンド:** 
-  * **HTML5 / CSS3:** インディゴとスレートを基調とした、モダンで美しいグラデーションとインタラクティブなアニメーションを持つレスポンシブデザイン。
-  * **Vanilla JavaScript:** 外部フレームワークを一切使用しない、軽量かつ高速なピュアスクリプト設計。静的 `iframe` 制御による確実で安全な動画読み込み。
-* **バックエンド (Wails v3 & Go):**
-  * **Wails v3:** Go 言語による超軽量デスクトップアプリケーションフレームワーク。生成される実行可能バイナリはわずか **約19MB** です。
-  * **Go `embed.FS`:** フロントエンドの静的アセット（`www` ディレクトリ）をGoバイナリの内部へ直接埋め込み、パッケージ化しています。
-* **動的ポートローカルHTTPサーバー:**
-  * YouTubeのセキュリティ仕様（HTTPリファラー要求）をクリアし、「エラー153（動画プレーヤーの設定エラー）」を回避するため、起動時にOSから空きポートを動的に取得し、バックグラウンドで `http://localhost:<ポート>` の一時Webサーバーを起動します。この仕組みにより、完全オフライン環境から安全にYouTubeプレーヤーがロードされます。
-* **データ永続化 (`localStorage`):**
-  * 登録された動画のリスト（IDとタイトル）、ポータルのタイトル設定、保護者用の暗証番号（PIN）はすべて Webview 内の安全な `localStorage` にJSON形式で保存されます。
+- **誘惑のない子ども向け視聴画面**
+  - 保護者が登録した動画だけをグリッド表示し、YouTube 公式の埋め込みプレイヤー（`youtube-nocookie.com/embed` / YouTube IFrame Player API）でモーダル再生します。
+  - コメント欄・検索バー・無関係なおすすめ動画一覧に迷い込む導線を抑え、選んだ動画だけに集中できます。
+- **2階層カテゴリ＆タグ絞り込み・連続再生**
+  - 「大分類カテゴリ → タグ」のアコーディオン絞り込みやキーワード検索に対応。
+  - 絞り込んだ動画リストの**連続再生・逆順再生・シャッフル再生**に対応しています。
+- **設定ゼロのローカル単体動作 ＆ 任意のクラウド同期**
+  - **スタンドアロンモード（デフォルト）**: クラウド設定なしでビルド後すぐ動作し、動画データはローカルの IndexedDB（`Dexie.js`）に保存されます。
+  - **クラウド同期モード（任意）**: Google Cloud Firestore と連携することで、外出先からスマートフォンの Web 管理画面（Go + htmx on Cloud Run）で動画・タグ大分類を追加・編集し、自宅 PC のアプリと同期できます。
+- **保護者用 PIN 保護とデバイスロック**
+  - デスクトップアプリ側の設定画面は PIN コード（初回起動後にデフォルト `0000` から変更推奨）で保護。
+  - Cloud Run 管理ポータルは共有シークレット（`ACCESS_TOKEN`）による `HttpOnly` Cookie デバイスロック・ホモグリフ吸収入力・IP 単位のレート制限を備えています。
 
 ---
 
-## 3. ビルドと実行方法 (開発環境向け)
+## アーキテクチャと構成
 
-本アプリは CGO（GoからC言語ライブラリを呼び出す仕組み）を使用しているため、Linux でビルドを行うには以下のシステム開発用ライブラリが必要です。
+```text
+/
+├── main.go                    # Wails v3 デスクトップ本体 + ローカル HTTP/API サーバー
+├── autoplay_linux*.go         # Linux (WebKitGTK) クリック再生時の autoplay ポリシー適用
+├── autoplay_stub.go           # Windows / macOS 用スタブ
+├── frontend/                  # Vite + Vanilla TypeScript + Vanilla CSS (IndexedDB / Dexie.js)
+├── web-app/                   # スマホ管理用 Web ポータル (Go + htmx + Firestore)
+├── internal/
+│   ├── youtube/               # YouTube ID 抽出・タイトル取得 (Data API v3 / 公式 oEmbed)
+│   ├── openobserve/           # ローカル OpenObserve への視聴ログ送信クライアント (任意)
+│   ├── cache/                 # インメモリ TTL キャッシュ
+│   └── httputil/              # JSON レスポンスヘルパー
+├── scripts/
+│   └── ingest-security-logs/  # Cloud Logging -> ローカル OpenObserve 監査ログ取り込み (任意)
+└── terraform/                 # GCP インフラ定義 (Always Free 無料枠維持構成)
+```
 
-### ① システム依存パッケージのインストール (Ubuntu)
+- **なぜローカル HTTP サーバー（`127.0.0.1:18080`）を経由するのか？**
+  - YouTube 公式の埋め込みプレイヤーは有効な HTTP Referer / Origin を要求するため（ファイルスキーム等からの直接埋め込みはエラー 153 になる）、アプリ内部で `127.0.0.1` 限定のローカルサーバーを起動してフロントエンドを配信しています。外部サイトからのクロスオリジン変更リクエストは `Origin` / `Sec-Fetch-Site` 検証で遮断されます。
+
+---
+
+## クイックスタート（ローカル単体モード・クラウド不要）
+
+### 1. 必要な環境
+- **Go** 1.26 以上
+- **Node.js** 20 以上 / npm
+- **Linux (Ubuntu / Debian 系) のシステム開発パッケージ**（Wails v3 が CGO + GTK4 / WebKitGTK を使用するため）:
+
 ```bash
 sudo apt update && sudo apt install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
 ```
 
-### ② Wails v3 CLI のインストール (オプショナル・開発用)
-```bash
-go install github.com/wailsapp/wails/v3/cmd/wails3@latest
-```
-*(CLI バイナリは `~/go/bin/wails3` にインストールされます)*
+### 2. ビルドと起動
 
-### ③ アプリケーションのビルド
-Wails v3 の大きな特徴として、標準の `go build` コマンドだけで差分コンパイルして一瞬でバイナリを生成できます。
 ```bash
-# 標準 Go ビルド (十数秒で完了)
-go build -o kids-theater
-```
+# フロントエンド (TypeScript -> www/) と Go バイナリを一括ビルド
+make build
 
-### ④ アプリケーションの実行
-```bash
+# 起動
 ./kids-theater
 ```
 
-### ⑤ 開発用ホットリロード起動 (ソース変更時のリアルタイム反映)
-```bash
-~/go/bin/wails3 dev
-```
-
-### ⑥ 補足: 動画の自動再生について (Linux / 重要)
-Wails v3 は Linux (WebKitGTK) 向けの自動再生設定を公開していないため、既定では動画カードをクリックしても自動再生されません（Tauri/wry は既定で有効なため、移行後に気づきやすい差異です）。
-本アプリは `autoplay_linux.go` / `autoplay_linux_gtk3.go` でネイティブ WebView に autoplay ポリシーを適用して解決しています。
-これらのファイルと `main.go` の `enableAutoplay` 呼び出し、および起動 URL の `about:blank` は自動再生に必須です。**リファクタリング時も削除しないでください**（詳細は `GEMINI.md` を参照）。
+起動後、右上の歯車アイコン（初期 PIN: `0000`）からタイトル・PIN の変更および動画の追加が行えます。
 
 ---
 
-## 4. 主要機能
+## クラウド同期 ＆ スマホ管理ポータルの構築（任意 / GCP 無料枠構成）
 
-1. **子供向け視聴画面 (メイングリッド)**
-   * 親が登録した動画のみが美しいグリッドカードで一覧表示されます。
-   * 動画カードをクリックすると、画面内でモーダルプレイヤーが起動し、その場でスムーズに再生されます。
-   * YouTube公式の「関連動画」「おすすめ」「コメント欄」「検索窓」などが一切表示されないため、余計な動画に誘導される心配がありません。
-2. **保護者設定モード (PIN保護)**
-   * 画面右上の「歯車アイコン」から設定画面に入ることができます。
-   * 設定画面に入るには、親が設定した4桁の暗証番号（デフォルト: `0000`）の入力が必要です。
-3. **動画管理機能**
-   * **追加:** YouTubeの動画URL（例: `https://www.youtube.com/watch?v=...`）または11桁の動画IDを入力し、カスタムタイトルを指定してリストに登録できます。
-   * **削除:** 登録済みの動画をワンクリックでリストから安全に削除できます。
-4. **サイトカスタマイズ**
-   * ポータルのヘッダータイトル（例: 「キッズシアター」）や、管理者用PINコードを親が自由に変更・保存できます。
+スマートフォンから動画リストやタグ大分類を管理したい場合は、Google Cloud Firestore + Cloud Run をセルフホストできます。
 
----
+### 1. ローカル環境変数の設定
 
-## 5. 今後の展望・拡張アイデア (LLMへのプロンプト用)
-
-本アプリケーションはシンプルながらも堅牢な土台となっており、今後LLM（AI）と連携して以下のような高度な機能拡張を容易に行うことができます。
-
-### ① カテゴリ・プレイリスト機能
-* **概要:** 登録した動画を「べんきょう」「アニメ」「おんがく」などのカテゴリタグで分類し、画面上でタブ切り替え表示できるようにする。
-
-### ② 視聴時間管理（タイマー・時間割）機能
-* **概要:** 子供の健康や勉強時間を考慮し、1日の最大視聴時間（例: 1日60分まで）や、視聴可能時間帯（例: 17:00〜19:00）を親が設定できるようにする。制限時間に達すると画面が自動でロックされる仕組み。
-
-### ③ 親子間のコミュニケーション機能（動画リクエスト）
-* **概要:** 子供用の画面に「この動画をみてほしい！」というリクエスト送信ボタンを設置。子供が観たい動画のURLを親の承認待ちリストに一時保存し、親がPINを入力して承認するとメインリストに並ぶ仕組み。
-
-### ④ デザインテーマの追加
-* **概要:** お子様の年齢や好みに合わせ、「スペース（宇宙）」「フォレスト（森）」「パステル（かわいい）」といったテーマ（カラーパレットや背景アニメーション）をワンクリックで切り替えられるようにする。
-
-### ⑤ 視聴ログ（アナリティクス）
-* **概要:** どの動画がいつ、何回、何分間再生されたかを `localStorage` に記録し、親がグラフやリスト形式で確認できるようにする。
-
----
-
-## 6. 管理用Webポータル (Cloud Run) のデバイスロック
-
-`web-app/` の管理ポータルは Cloud Run 上で動作し、既定では **URL を知っている人は誰でも** 動画・タグカテゴリを追加/編集/削除できます（＝本番のデータベース（Firestore）を書き換え可能）。スマートフォンなど特定の端末だけに許可する場合は、共有シークレットによるデバイスロックを有効にします。
-
-### 仕組み
-* 環境変数 `ACCESS_TOKEN` を設定すると、ポータルは**正しい Cookie を持つ端末以外を 403 で拒否**します。
-* 許可端末では次のどちらか一度だけ行うと、`HttpOnly` Cookie が保存され、以降は通常の URL でアクセスできます。
-  * `https://<URL>/login` を開いてコードを入力する（推奨・入力ミスに強い）
-  * `https://<URL>/?key=<TOKEN>` を開く（`key` は自動的に URL から除去されます）
-* コード照合は大文字小文字を無視し、キリル文字の `з`/`а`/`е` など**見た目が同じ別文字（ホモグリフ）を ASCII に読み替えます**。チャットアプリ経由のコピペで `3` が `З` に化ける事故を吸収するためです。
-* 総当たり対策として**同一 IP から 10 分間に 5 回**コードを間違えると 429（Too Many Requests）で拒否します。成功すればカウンタはリセットされます。コードは 80bit あるため総当たり自体が非現実的で、この制限はログ・CPU・無料枠の浪費を防ぐためのものです。
-  * 制限は **IP 単位のみ**です。全体共通の上限を設けると、第三者がわざと失敗し続けるだけで正規ユーザーを締め出せてしまうため採用していません。
-  * 相手 IP は `X-Forwarded-For` の**末尾**を使用します。Cloud Run のフロントエンドはクライアントが送った値を**追記**するため、先頭の値は偽装可能です（実測で確認済み）。
-* 任意で `DEVICE_UA` に User-Agent の部分文字列（例: `iPhone`）を指定すると、追加の足切りになります。ただし User-Agent は偽装可能なため、防御の本体は `ACCESS_TOKEN` です。
-
-> **なぜ「履歴から端末を特定する IP 許可」ではないのか**
-> 携帯キャリアの IPv6 プレフィックスは共有・ローテーションされ（同一端末でも下位64bitが毎回変化）、Wi-Fi 接続時はさらに別網になります。Cloud Run には IP 許可リスト機能自体がなく、実装するにはロードバランサ + Cloud Armor が必要です。IP は「端末の同一性」を保証できないため、Cookie 方式を採用しています。
-
-### 設定手順
-```bash
-# 1. トークンを生成 (小文字英数字16桁・紛らわしい 0/1/l/o とハイフンを含まない)
-make gen-token
-
-# 2. Cloud Run に設定してデバイスロックを有効化
-make set-access-token TOKEN=<生成したトークン> UA=iPhone
-
-# 3. スマホで一度だけ開いてコードを入力 (以降は通常 URL でOK)
-#    https://your-kids-theater-admin.a.run.app/login
-
-# 4. 解除したいとき
-make unset-access-token
-```
-
-トークンは Cloud Run の環境変数として保存されるため、**リポジトリにコミットしないでください**。
-
-### 機種変更・端末紛失時の対応
-
-許可の実体は「端末に保存された Cookie」なので、新しい端末では**もう一度コードを入力するだけ**です（サーバー側の作業は不要）。
-
-| 状況 | やること |
-|---|---|
-| 機種変更（旧端末は手放す） | 新端末で `/login` を開き、同じコードを入力する |
-| 旧端末を紛失・売却した | 下記の再発行で**旧端末の Cookie を無効化**する |
-| コードを忘れた | 下記の再発行で新しいコードを得る（旧コードは失効） |
+`.env.example` を `.env`（Git 管理外）にコピーし、ご自身の GCP プロジェクト ID を設定します。
 
 ```bash
-# トークンを再発行して即時反映（旧端末の Cookie はこの時点で無効になる）
-make rotate-access-token
-
-# Android 端末に替えた場合は User-Agent 制限を外す
-make rotate-access-token UA=
+cp .env.example .env
+# .env 内の FIRESTORE_PROJECT_ID=<YOUR_PROJECT_ID> を編集
 ```
 
-再発行後は、新端末で `https://your-kids-theater-admin.a.run.app/login` を開き、表示された新しいコードを入力してください。Cookie の値は現在の `ACCESS_TOKEN` と比較されるため、再発行した瞬間に古い Cookie は通らなくなります。
+認証情報は `FIRESTORE_CREDENTIALS_PATH`、または `gcloud auth application-default login`（ADC）を利用します。
 
----
+### 2. Terraform による GCP リソース作成（Always Free 無料枠維持ルール）
 
-## 7. GCP 無料枠の維持ルール (先祖返り防止)
+Google Cloud の Always Free 枠に収めるため、[terraform/main.tf](./terraform/main.tf) では関連リソースをすべて **`us-central1`（北米シングルリージョン）** に統一しています。
 
-Google Cloud の Always Free 枠に完全に収めるため、**関連リソースはすべて `us-central1` に統一**しています。設定変更・再構築時は以下を崩さないでください。
-
-| リソース | 統一リージョン / 設定 | 理由（ここを外すと課金される） |
+| リソース | 設定のポイント | 無料枠維持の理由 |
 |---|---|---|
-| **Cloud Run** (`kids-theater-admin`) | `us-central1` / リクエストベース課金 (`cpu-throttling: true`) / `min=0` | インターネット下り（Egress）1 GiB/月 無料枠は**北米リージョンのみ**（`asia-northeast1` は 1 バイト目から課金）。 |
-| **Firestore** (`(default)`) | `us-central1` / `freeTier: true` | Cloud Run と別リージョン（例: `asia-northeast1`）にするとリージョン間 Egress 課金が発生する。また、1プロジェクト1DB無料枠対象（`freeTier: true`）であること。 |
-| **Cloud Build / GCS ステージング** | `--region=us-central1` / `gs://run-sources-your-gcp-project-id-us-central1/cloudbuild-source` | Cloud Storage の Always Free（5 GB 等）は **`us-central1` / `us-east1` / `us-west1` のシングルリージョン限定**。デフォルトの `gs://<PROJECT_ID>_cloudbuild`（`US` マルチリージョン）は無料枠対象外。 |
-| **Artifact Registry** (`cloud-run-source-deploy`) | `us-central1` / クリーンアップポリシー設定済み | 無料枠は 0.5 GB/月。タグなしイメージを 1 日後に自動削除し、最新バージョンのみ保持するポリシーを設定済み（古いイメージを溜めない）。 |
+| **Cloud Run** (`kids-theater-admin`) | `us-central1` / `min=0` / `max=1` / リクエスト課金 | インターネット下り 1 GiB/月 無料枠は北米リージョンのみ対象 |
+| **Firestore** (`(default)`) | `us-central1` / Native モード | Cloud Run と同一リージョンに配置しリージョン間通信課金を防止 |
+| **GCS ステージングバケット** | `us-central1` シングルリージョン / 7日自動削除 | デフォルトの `US` マルチリージョン `*_cloudbuild` バケットは無料枠対象外 |
+| **Artifact Registry** | `us-central1` / 最新1世代のみ保持 | 0.5 GB/月 無料枠を超えないよう古いイメージを自動クリーンアップ |
 
-### デプロイ時の注意
-* デプロイは必ず `make deploy-web` を使用してください（[Makefile](./Makefile) で `--region=us-central1` と `--gcs-source-staging-dir` が指定されています）。
-* `gcloud builds submit` を引数なしで単体実行すると `US` マルチリージョンの `*_cloudbuild` バケットが再作成されてしまうため避けてください。
+```bash
+cp terraform/terraform.tfvars.example terraform/terraform.tfvars
+# terraform/terraform.tfvars に project_id や access_token 等を記入（Git 管理外）
 
-### Terraform による IaC 管理 (`terraform/`)
-GCP リソース構成（Cloud Run / Firestore / Artifact Registry / GCS ステージングバケット）は [terraform/main.tf](./terraform/main.tf) でコード化しており、`region` 変数には US シングルリージョン制約のバリデーションを入れています。
-* **ドリフト検知（先祖返りチェック）**: `make tf-plan`
-* **変更適用**: `make tf-apply`
-* 秘密情報（`ACCESS_TOKEN` 等）は Git 管理外の `terraform/terraform.tfvars`（ひな形: [terraform.tfvars.example](./terraform/terraform.tfvars.example)）に記述してください。
+make tf-plan
+make tf-apply
+```
+
+### 3. Web 管理ポータルのデプロイとデバイスロック
+
+```bash
+# Cloud Run へビルド＆デプロイ（.env または gcloud のデフォルトプロジェクトを使用）
+make deploy-web
+
+# デバイスロック用アクセスコード (80bit) を生成して Cloud Run に設定
+make gen-token
+make set-access-token TOKEN=<生成したトークン> UA=iPhone   # UA 制限なしの場合は UA=
+```
+
+設定後は、許可したいスマートフォンのブラウザで一度だけ `https://<YOUR_CLOUD_RUN_URL>/login` を開いてアクセスコードを入力すると、`HttpOnly` Cookie が保存され以降は通常アクセスできるようになります。端末紛失・機種変更時は `make rotate-access-token` で即座に旧端末の Cookie を失効させられます。
+
+### 4. 動画タイトルの自動取得について
+Web 管理ポータルで YouTube URL を入力すると、自動的に動画タイトルを取得して入力欄を補完します。
+- 環境変数 `YOUTUBE_API_KEY`（YouTube Data API v3）が設定されている場合は Data API を優先使用し、未設定時（または失敗時）は **YouTube 公式の oEmbed エンドポイント**（API キー不要）へフォールバックします。Web ページの HTML スクレイピングは行いません。
+
+---
+
+## テスト・セキュリティスキャン
+
+```bash
+make test   # Go ユニットテスト実行
+make scan   # Trivy による依存パッケージ CVE・シークレット・IaC 検査
+make sast   # Semgrep による Go / TypeScript 静的解析 (SAST)
+```
+
+---
+
+## Linux (WebKitGTK) における自動再生の補足
+
+Wails v3 は Linux (WebKitGTK) 向けの autoplay ポリシー設定 API をまだ公開していないため、既定では動画カードをクリックしても再生が開始されません。本アプリでは `autoplay_linux.go` / `autoplay_linux_gtk3.go` によりネイティブ WebView の `decide-policy` シグナルへポリシーを適用し、メインフレーム遷移前にフックを有効化するため `about:blank` からローカル URL へ遷移させています。
+
+---
+
+## 免責事項・YouTube 利用規約および商標について
+
+- **非公式プロジェクト**: 本ソフトウェアは個人開発のオープンソースプロジェクトであり、YouTube または Google LLC と提携・承認・後援関係にはありません。「YouTube」は Google LLC の商標または登録商標です。
+- **公式プレイヤーの利用と広告について**: 本アプリは **YouTube 公式の埋め込みプレイヤー（`youtube-nocookie.com/embed` / YouTube IFrame Player API）** をそのまま使用して動画を再生します。**広告のブロック・除去・改変・回避機能や、動画・音声ストリームのダウンロード／リッピング機能は一切含まれていません。** 埋め込みプレイヤー内における広告配信の有無や挙動はすべて YouTube 側の仕様・制御に従います。
+- **規約への準拠**: 本ソフトウェアをビルド・運用（特に `YOUTUBE_API_KEY` を用いて YouTube Data API Services を利用）する場合は、[YouTube 利用規約](https://www.youtube.com/t/terms)、[YouTube API サービス利用規約](https://developers.google.com/youtube/terms/api-services-terms-of-service)、および [Google プライバシー ポリシー](https://policies.google.com/privacy) を遵守してください。
+
+---
+
+## ライセンス
+
+[MIT License](./LICENSE)

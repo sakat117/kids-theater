@@ -1,10 +1,15 @@
 package repository
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -18,9 +23,13 @@ const (
 	firestoreTagCatsCollection = "tag_categories"
 )
 
+// ErrProjectNotConfigured is returned when no Firestore project ID is configured
+// in local desktop mode, allowing the app to run purely offline via IndexedDB.
+var ErrProjectNotConfigured = errors.New("FIRESTORE_PROJECT_ID is not configured")
+
 // FirestoreRepository implements the Repository interface using Cloud Firestore.
 // The dataset is small and key-oriented, so point reads/writes on document IDs
-// are the ideal access pattern here (BigQuery was an awkward OLAP fit).
+// are the ideal access pattern here.
 type FirestoreRepository struct {
 	projectID string
 	client    *firestore.Client
@@ -39,18 +48,96 @@ type firestoreTagCategoryDoc struct {
 	Category string `firestore:"category"`
 }
 
+// LoadLocalEnvFiles populates unset environment variables from optional local
+// .env / config.env files so desktop and CLI launches work without hardcoding
+// project identifiers in the repository. Real environment variables always win.
+func LoadLocalEnvFiles() {
+	var candidates []string
+	candidates = append(candidates, ".env")
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), ".env"))
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil {
+		candidates = append(candidates,
+			filepath.Join(cfgDir, "kids-theater", "config.env"),
+			filepath.Join(cfgDir, "kids-theater", "ingest.env"),
+		)
+	}
+
+	for _, path := range candidates {
+		buf, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		for _, line := range bytes.Split(buf, []byte("\n")) {
+			line = bytes.TrimSpace(line)
+			if len(line) == 0 || line[0] == '#' {
+				continue
+			}
+			key, val, ok := bytes.Cut(line, []byte("="))
+			if !ok {
+				continue
+			}
+			k := strings.TrimSpace(string(key))
+			if k == "" || os.Getenv(k) != "" {
+				continue
+			}
+			v := strings.Trim(strings.TrimSpace(string(val)), `"'`)
+			_ = os.Setenv(k, v)
+		}
+	}
+}
+
+// ResolveProjectID determines the Firestore GCP project ID without relying on
+// any hardcoded personal project ID. When allowCloudAutoDetect is false (local
+// desktop app), Firestore is only enabled if explicitly configured via env/key
+// file/emulator so offline users never hit an unrelated gcloud project.
+func ResolveProjectID(explicit string, allowCloudAutoDetect bool) string {
+	LoadLocalEnvFiles()
+
+	if p := strings.TrimSpace(explicit); p != "" {
+		return p
+	}
+	if p := strings.TrimSpace(os.Getenv("FIRESTORE_PROJECT_ID")); p != "" {
+		return p
+	}
+	if keyFile := explicitFirestoreKeyFile(); keyFile != "" {
+		if p := readProjectIDFromCredentialsFile(keyFile); p != "" {
+			return p
+		}
+	}
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") != "" {
+		return "demo-kids-theater"
+	}
+	if allowCloudAutoDetect {
+		for _, envKey := range []string{"GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GCP_PROJECT"} {
+			if p := strings.TrimSpace(os.Getenv(envKey)); p != "" {
+				return p
+			}
+		}
+		if keyFile := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); keyFile != "" {
+			if p := readProjectIDFromCredentialsFile(keyFile); p != "" {
+				return p
+			}
+		}
+		return firestore.DetectProjectID
+	}
+	return ""
+}
+
 // NewFirestoreRepository connects to Firestore (native mode).
 //
-// Credential priority: FIRESTORE_CREDENTIALS_PATH > gcp-bq-key.json (same
-// service account as BigQuery, if it has the Firestore role) >
+// Credential priority: FIRESTORE_CREDENTIALS_PATH > gcp-bq-key.json >
 // GOOGLE_APPLICATION_CREDENTIALS / ADC > metadata server (Cloud Run).
 // FIRESTORE_EMULATOR_HOST is honoured automatically by the SDK for local dev.
 func NewFirestoreRepository(ctx context.Context, projectID string) (*FirestoreRepository, error) {
+	LoadLocalEnvFiles()
+	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
-		projectID = os.Getenv("FIRESTORE_PROJECT_ID")
+		projectID = ResolveProjectID("", false)
 	}
 	if projectID == "" {
-		projectID = "your-gcp-project-id"
+		return nil, ErrProjectNotConfigured
 	}
 
 	var opts []option.ClientOption
@@ -66,12 +153,10 @@ func NewFirestoreRepository(ctx context.Context, projectID string) (*FirestoreRe
 	return &FirestoreRepository{projectID: projectID, client: client}, nil
 }
 
-// firestoreKeyFile picks an explicit service-account key file if one exists.
-func firestoreKeyFile() string {
+func explicitFirestoreKeyFile() string {
 	for _, p := range []string{
 		os.Getenv("FIRESTORE_CREDENTIALS_PATH"),
 		"gcp-bq-key.json",
-		os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"),
 	} {
 		if p == "" {
 			continue
@@ -81,6 +166,37 @@ func firestoreKeyFile() string {
 		}
 	}
 	return ""
+}
+
+// firestoreKeyFile picks an explicit service-account key file if one exists.
+func firestoreKeyFile() string {
+	if p := explicitFirestoreKeyFile(); p != "" {
+		return p
+	}
+	if p := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+func readProjectIDFromCredentialsFile(path string) string {
+	buf, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var payload struct {
+		ProjectID      string `json:"project_id"`
+		QuotaProjectID string `json:"quota_project_id"`
+	}
+	if err := json.Unmarshal(buf, &payload); err != nil {
+		return ""
+	}
+	if p := strings.TrimSpace(payload.ProjectID); p != "" {
+		return p
+	}
+	return strings.TrimSpace(payload.QuotaProjectID)
 }
 
 // Close releases the gRPC connection.
